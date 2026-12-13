@@ -52,6 +52,7 @@ internal static partial class Room {
     internal static bool shared;
     static void Welcome(System.IO.BinaryReader r){
         bool seed=r.ReadInt32()==1;
+        Identity.BeginRoom(code);
         events.Clear();
         if(r.BaseStream.Position<r.BaseStream.Length){
             ProjectSync.owner=r.ReadInt32()==1;

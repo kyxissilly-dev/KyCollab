@@ -40,6 +40,15 @@ internal static partial class Identity {
             var o=EditorUtility.InstanceIDToObject(id);if(o)Bind(a[1],o);
         }
     }
+    internal static void BeginRoom(string code){
+        const string marker="Library/KyCollab.room";
+        if(File.Exists(marker)&&File.ReadAllText(marker)==code)return;
+        // A fresh host starts with IDs from the saved scene, never aliases from the previous room.
+        objects.Clear();ids.Clear();aliases.Clear();
+        SessionState.EraseString("KyCollab.live");
+        File.WriteAllText(PathName,"");
+        File.WriteAllText(marker,code);
+    }
     internal static void Bind(string key,Object o){
         if(!o)return;
         objects[key]=o;ids[o.GetInstanceID()]=key;
@@ -192,7 +201,7 @@ internal static partial class Room {
                 var id=Identity.Id(go);var key="g/"+id;seen.Add(key);
                 if(!visible.Contains(key)||!values.TryGetValue(key,out var existing)||existing.Length==0){
                     var asset=PrefabUtility.IsAnyPrefabInstanceRoot(go)?PrefabUtility.GetPrefabAssetPathOfNearestInstanceRoot(go):"";
-                    Put(key,Wire.Pack(w=>{w.Str(s.path);w.Write(t is RectTransform);w.Str(Identity.Id(t));w.Str(asset);w.Str(t.parent?Identity.Id(t.parent.gameObject):"");w.Write(t.GetSiblingIndex());}));
+                    Put(key,Wire.Pack(w=>{w.Str(s.path);w.Write(t is RectTransform);w.Str(Identity.Id(t));w.Str(asset);w.Str(t.parent?Identity.Id(t.parent.gameObject):"");w.Write(t.GetSiblingIndex());w.Write(Primitive(go));}));
                 }
                 Header(go);TransformRecord(t);
                 Put("x/"+id,Wire.Pack(w=>{w.Str(s.path);w.Str(t.parent?Identity.Id(t.parent.gameObject):"");w.Write(t.GetSiblingIndex());}));
@@ -246,6 +255,7 @@ internal static partial class Room {
                             var prefab=AssetDatabase.LoadAssetAtPath<GameObject>(asset);
                             if(prefab)go=PrefabUtility.InstantiatePrefab(prefab,s) as GameObject;
                         }
+                        if(!go&&r.BaseStream.Position<r.BaseStream.Length){go=CreatePrimitive(r.ReadByte());if(go&&go.scene!=s)SceneManager.MoveGameObjectToScene(go,s);}
                         if(!go){go=rect?new GameObject("Shared",typeof(RectTransform)):new GameObject("Shared");SceneManager.MoveGameObjectToScene(go,s);}
                     }
                     Identity.Bind(id,go);Identity.Bind(tid,go.transform);visible.Add(kv.Key);
@@ -290,7 +300,12 @@ internal static partial class Room {
                     }
                     EditorSceneManager.MarkSceneDirty(go.scene);continue;
                 }
+                if(kind=="c"&&b.Length==0)continue;
                 ApplyDetails(kind,id,b);
+            }
+            foreach(var kv in batch.Where(x=>x.Key.StartsWith("c/")&&x.Value.Length==0).OrderBy(x=>Identity.Find(x.Key.Substring(2)) is Component c&&Builder(c)?0:1)){
+                if(!(Identity.Find(kv.Key.Substring(2)) is Component c)||!c){visible.Remove(kv.Key);continue;}
+                ApplyDetails("c",kv.Key.Substring(2),kv.Value);
             }
         }finally{applying=false;}
         SceneView.RepaintAll();

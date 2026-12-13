@@ -106,7 +106,7 @@ internal static partial class Room {
     static void ReadPeer(BinaryReader r){
         string user=r.Str();
         uint hash=0;foreach(char c in user)hash=hash*31+c;
-        var p=new Peer{pivot=r.Vec(),rotation=r.Rot(),size=r.ReadSingle(),selection=r.Str(),label=r.Str(),color=Color.HSVToRGB(hash%359/359f,.66f,1)};
+        var p=new Peer{pivot=r.Vec(),rotation=r.Rot().normalized,size=r.ReadSingle(),selection=r.Str(),label=r.Str(),color=Color.HSVToRGB(hash%359/359f,.66f,1)};
         peers[user]=p;SceneView.RepaintAll();EditorApplication.RepaintHierarchyWindow();
     }
     static void Row(int id,Rect rect){

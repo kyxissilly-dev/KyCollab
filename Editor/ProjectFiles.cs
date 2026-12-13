@@ -52,7 +52,7 @@ internal sealed class ProjectFiles:IDisposable {
         }
     }
     internal async Task<string> Ticket()=>Encoding.ASCII.GetString(await Post("ticket",Array.Empty<byte>()));
-    static bool Safe(string path){
+    internal static bool Safe(string path){
         if(path.Length>1024||!(path.StartsWith("Assets/",StringComparison.Ordinal)||path.StartsWith("Packages/",StringComparison.Ordinal)||path.StartsWith("ProjectSettings/",StringComparison.Ordinal)))return false;
         foreach(var part in path.Split('/')){
             if(part.Length==0||part.StartsWith(".")||part.EndsWith(".")||part.Trim()!=part||
@@ -155,7 +155,10 @@ internal sealed class ProjectFiles:IDisposable {
         }
         ids.Clear();
     }
-    internal async Task Download(string destination,string cache,string guid){
+    internal ProjectPatch patch;
+    internal string resultRoot;
+    internal async Task Download(string destination,string cache,string guid,string parent=null,string active=null,string owner=""){
+        
         var entries=new List<Entry>();
         long total=0;
         using(var r=Wire.Read(await Post("manifest",new byte[0]))){
@@ -175,6 +178,49 @@ internal sealed class ProjectFiles:IDisposable {
             Check(paths.Contains(scene)&&paths.Contains(scene+".meta")&&paths.Contains("Packages/manifest.json")&&paths.Contains("ProjectSettings/ProjectVersion.txt"));
         }
         Check(!Directory.Exists(destination),"Select a new project folder.");
+        resultRoot=destination;
+        var all=entries.ToArray();
+        if(parent!=null){
+            string existing=ProjectPatch.Find(parent,active,scene,guid,owner);
+            if(existing!=null){
+                destination=Path.Combine(parent,".KyCollabStaging",Guid.NewGuid().ToString("N"));
+                resultRoot=existing;patch=new ProjectPatch(existing,destination);
+                progress("Checking saved copy…");
+                entries=new List<Entry>();
+                var scratch=new byte[Block];
+                foreach(var item in all){
+                    cancel.ThrowIfCancellationRequested();
+                    if(patch.Known(item.path,Hash(Names(item.chunks)))){patch.Same(item.path);continue;}
+                    string local=patch.Local(item.path);
+                    bool same=File.Exists(local);
+                    if(same){
+                        using(var input=File.OpenRead(local)){
+                            same=input.Length==item.length;
+                            foreach(string expected in item.chunks){
+                                if(input.Position==input.Length){same=false;break;}
+                                int count=(int)Math.Min(Block,input.Length-input.Position);
+                                int pos=0;while(pos<count){int read=input.Read(scratch,pos,count-pos);Check(read>0);pos+=read;}
+                                using(var tmp=new MemoryStream()){
+                                    using(var z=new GZipStream(tmp,CompressionLevel.Fastest,true))z.Write(scratch,0,count);
+                                    var bytes=tmp.ToArray();
+                                    if(Hash(bytes)!=expected){same=false;continue;}
+                                    // Reuse unchanged ranges of large files even when the starter project's cache is gone.
+                                    if(!same||item.chunks.Count>1){
+                                        Directory.CreateDirectory(cache);
+                                        var blockPath=Path.Combine(cache,expected);
+                                        if(!File.Exists(blockPath))File.WriteAllBytes(blockPath,bytes);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if(same)patch.Same(item.path);
+                    else{patch.Inspect(item.path);entries.Add(item);}
+                }
+                total=entries.Sum(e=>e.length);
+                progress("Updating "+entries.Count+" of "+all.Length+" files");
+            }
+        }
         Directory.CreateDirectory(cache);
         var batch=new List<string>();long size=0;
         long checkedBytes=0;
@@ -193,7 +239,7 @@ internal sealed class ProjectFiles:IDisposable {
         }
         }
         progress("Verifying download…");await Fetch(batch,cache);
-        Directory.CreateDirectory(destination);
+        if(entries.Count>0)Directory.CreateDirectory(destination);
         var buffer=new byte[65536];int done=0;
         foreach(var e in entries){
             cancel.ThrowIfCancellationRequested();
@@ -212,9 +258,18 @@ internal sealed class ProjectFiles:IDisposable {
             }
             if(++done%100==0)progress("Restoring "+done+" / "+entries.Count);
         }
-        Check(File.ReadAllLines(Path.Combine(destination,scene+".meta")).Any(l=>l.Trim()=="guid: "+guid),"Scene GUID mismatch.");
+        string sceneMeta=Path.Combine(destination,scene+".meta");
+        if(!File.Exists(sceneMeta)&&patch!=null)sceneMeta=patch.Local(scene+".meta");
+        Check(File.ReadAllLines(sceneMeta).Any(l=>l.Trim()=="guid: "+guid),"Scene GUID mismatch.");
         string manifest=Path.Combine(destination,"Packages/manifest.json");
-        File.WriteAllBytes(manifest,Manifest(File.ReadAllBytes(manifest)));
+        if(File.Exists(manifest))File.WriteAllBytes(manifest,Manifest(File.ReadAllBytes(manifest)));
+        if(patch!=null){
+            foreach(var e in entries)patch.Incoming(e.path);
+            patch.Finish();
+            progress(patch.Count==0?"Saved copy is up to date":patch.Count+" file changes · "+received+" new blocks");
+            return;
+        }
+        if(parent!=null)ProjectPatch.Baseline(destination,all.ToDictionary(e=>e.path,e=>Hash(Names(e.chunks))),owner);
         progress("Ready • "+entries.Count+" files • Unity "+version);
     }
 }

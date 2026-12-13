@@ -15,7 +15,7 @@ internal sealed partial class Panel:EditorWindow {
     static void Open(bool h){
         var p=GetWindow<Panel>("KyCollab");p.host=h;p.Show();
     }
-    void OnEnable(){user=SessionState.GetString("KyCollab.username","");minSize=new Vector2(324,340);}
+    void OnEnable(){user=SessionState.GetString("KyCollab.username","");room=ProjectSync.LastRoom;shareProject=EditorPrefs.GetBool("KyCollab.publish."+Application.dataPath,false);minSize=new Vector2(324,340);}
     void OnInspectorUpdate()=>Repaint();
     partial void Extra();
     static GUIStyle Label(int size=12,bool bold=false,Color? color=null){
@@ -75,7 +75,7 @@ internal sealed partial class Panel:EditorWindow {
             if(shareProject)Hint("Members can download Assets, Packages and ProjectSettings. Remove secrets first.");
         }
         lockText=Field("Room password (optional)",lockText,true);
-        if(!host)Hint("Joins this scene if it matches. Otherwise downloads a new copy to Documents/KyCollab.");
+        if(!host)Hint("Reuses your saved copy. Only changed files download.");
         using(new EditorGUI.DisabledScope(!host&&!System.Text.RegularExpressions.Regex.IsMatch(room,@"\A[A-F0-9]{10}\z"))){
             if(Action(host?"Start session":"Join session")){
                 if(host){
@@ -83,6 +83,7 @@ internal sealed partial class Panel:EditorWindow {
                         if(!UnityEditor.SceneManagement.EditorSceneManager.SaveCurrentModifiedScenesIfUserWantsTo())return;
                         AssetDatabase.SaveAssets();
                     }
+                    EditorPrefs.SetBool("KyCollab.publish."+Application.dataPath,shareProject);
                     ProjectSync.Clear();ProjectSync.publish=shareProject;
                     Room.Connect(3,Account.Name,Account.Token,"",lockText);
                 }else ProjectSync.Fetch(room,lockText);
@@ -151,10 +152,12 @@ internal sealed partial class Panel:EditorWindow {
             else{
                 if(ProjectSync.Busy){GUILayout.Label("Getting your project",Label(16,true));Transfer();}
                 else if(ProjectSync.folder!=""){
-                    GUILayout.Label("Download complete",Label(16,true));Transfer();Gap();
+                    bool patch=ProjectSync.update!=null;
+                    GUILayout.Label(patch?"Saved copy found":"Download complete",Label(16,true));Transfer();Gap();
+                    if(patch&&ProjectSync.update.conflicts.Count>0)EditorGUILayout.HelpBox(ProjectSync.update.conflicts.Count+" local differences. Originals will be backed up before replacement.",MessageType.Warning);
                     Hint(ProjectSync.folder);
-                    if(Action("Open project and join"))ProjectSync.Open();
-                    if(GUILayout.Button("Show files"))EditorUtility.RevealInFinder(ProjectSync.folder);
+                    if(Action(patch&&ProjectSync.update.Count>0?"Update copy and join":"Open project and join"))ProjectSync.Open();
+                    if(GUILayout.Button("Show files"))EditorUtility.RevealInFinder(patch&&System.IO.Directory.Exists(ProjectSync.update.stage)?ProjectSync.update.stage:ProjectSync.folder);
                     if(GUILayout.Button("Back"))ProjectSync.Clear();
                 }else{Lobby();Transfer();}
                 if(!ProjectSync.Busy){

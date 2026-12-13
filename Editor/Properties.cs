@@ -17,7 +17,7 @@ internal static partial class Room {
     static readonly Stack<Change> undo=new Stack<Change>(),redo=new Stack<Change>();
     static Change waiting;
     static bool reversing;
-    static partial void ClearMore(){confirmed.Clear();undo.Clear();redo.Clear();waiting=null;ResetAssets();}
+    static partial void ClearMore(){meshVersions.Clear();confirmed.Clear();undo.Clear();redo.Clear();waiting=null;ResetAssets();}
     static partial void ResetAssets();
     static partial void Remember(string key,byte[] before,byte[] after,uint revision,bool local){
         confirmed.TryGetValue(key,out var previous);confirmed[key]=after;
@@ -57,20 +57,24 @@ internal static partial class Room {
         }
     }
     static bool rescan;
-    static partial void More(){rescan=false;}
+    static partial void More(){WatchGeometry();rescan=false;}
     static bool Allowed(string path){
         int dot=path.IndexOf('.');
         return !skip.Contains(dot<0?path:path.Substring(0,dot))&&path.Length<3000;
     }
     static partial void Changed(Object o){
         if(!(o is Component component)||!Eligible(component.gameObject)||component is Transform&&!(component is RectTransform))return;
+        if(Builder(component)){
+            try{CaptureBuilder(component);}catch(Exception e){warning=e.GetBaseException().Message;if(debug)Debug.LogException(e);}
+            return;
+        }
         var id=Identity.Id(o);
         using(var so=new SerializedObject(o)){
             var p=so.GetIterator();bool enter=true;
             while(p.Next(enter)){
                 enter=true;
                 string path=p.propertyPath;
-                if(!Allowed(path)){enter=false;continue;}
+                if(!Allowed(path)||Generated(component,path)){enter=false;continue;}
                 var type=p.propertyType;
                 if(type==SerializedPropertyType.Generic||type==SerializedPropertyType.ManagedReference)continue;
                 enter=false;
@@ -112,10 +116,14 @@ internal static partial class Room {
     static partial void ApplyDetails(string kind,string id,byte[] bytes){
         if(kind=="a"){ApplyAsset(id,bytes);return;}
         try{
+            if(kind=="f"){ApplyBuilder(id,bytes);return;}
             if(kind=="c"){
                 var c=Identity.Find(id) as Component;
                 if(bytes.Length==0){
-                    if(c&&!(c is Transform)&&Eligible(c.gameObject))Object.DestroyImmediate(c);
+                    if(c&&!(c is Transform)&&Eligible(c.gameObject)){
+                        if(Builder(c))meshVersions.Remove(c);
+                        Object.DestroyImmediate(c);
+                    }
                     visible.Remove("c/"+id);return;
                 }
                 using(var r=Wire.Read(bytes)){
@@ -135,7 +143,7 @@ internal static partial class Room {
             int slash=id.IndexOf('/');if(slash<1)return;
             var obj=Identity.Find(id.Substring(0,slash)) as Component;
             if(!obj||!Eligible(obj.gameObject))return;
-            string path=id.Substring(slash+1);if(!Allowed(path))return;
+            string path=id.Substring(slash+1);if(!Allowed(path)||Generated(obj,path)||Builder(obj))return;
             using(var so=new SerializedObject(obj))using(var r=Wire.Read(bytes)){
                 var p=so.FindProperty(path);if(p==null||!p.editable||p.propertyType!=(SerializedPropertyType)r.ReadInt32())return;
                 switch(p.propertyType){
