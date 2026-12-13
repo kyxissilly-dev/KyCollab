@@ -35,7 +35,7 @@ internal static partial class Room {
     static partial void Sync();
     static partial void Restore();
     internal static void Leave(string reason="Offline"){
-        events.Clear();shared=false;ProjectSync.Cancel();ProjectSync.Clear();ProjectSync.publish=ProjectSync.owner=false;
+        Set("uploads","");events.Clear();shared=false;ProjectSync.Cancel();ProjectSync.Clear();ProjectSync.publish=ProjectSync.owner=false;
         link?.Close();link=null;ready=false;retry=0;peers.Clear();ResetSync();
         Set("token","");code="";status=reason;SceneView.RepaintAll();EditorApplication.RepaintHierarchyWindow();
     }
@@ -61,7 +61,7 @@ internal static partial class Room {
             case 6:ping=(int)((Now-r.ReadDouble())*1000);lastPong=Now;break;
             case 8:Receive(r);break;
             case 9:Restore();break;
-            case 11:ready=true;ProjectSync.Ready(Get("token"));status="Connected";lastPong=Now;break;
+            case 11:ready=true;RestoreUploads();ProjectSync.Ready(Get("token"));status="Connected";lastPong=Now;break;
             case 12:waiting=null;warning="Undo skipped because another edit won on "+r.Str();break;
         }
     }

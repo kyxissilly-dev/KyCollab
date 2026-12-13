@@ -80,6 +80,7 @@ internal static partial class Room {
     static bool initial;
     static readonly Dictionary<string,byte[]> deferred=new Dictionary<string,byte[]>();
     static double retryRefs;
+    static int nextRef;
     static readonly byte[] empty=Array.Empty<byte>();
     static partial void Components(GameObject go,string id,HashSet<string> seen);
     static partial void Changed(Object o);
@@ -90,6 +91,9 @@ internal static partial class Room {
     static partial void AssetTick();
     static partial void Setup(){
         Identity.Init();Identity.Resume();
+        Lightmapping.bakeCompleted+=BakeFinished;
+        EditorSceneManager.activeSceneChangedInEditMode+=(a,b)=>{nextEnvironment=0;retryRefs=0;};
+        AssemblyReloadEvents.beforeAssemblyReload+=SaveUploads;
         EditorApplication.hierarchyChanged+=()=>structure=true;
         ObjectChangeEvents.changesPublished+=Changes;
         Undo.undoRedoPerformed+=()=>{structure=true;rescan=true;};
@@ -113,13 +117,14 @@ internal static partial class Room {
                 case ObjectChangeKind.ChangeGameObjectOrComponentProperties:
                     stream.GetChangeGameObjectOrComponentPropertiesEvent(i,out var data);dirty.Add(data.instanceId);break;
                 case ObjectChangeKind.UpdatePrefabInstances:structure=true;rescan=true;break;
-                case ObjectChangeKind.ChangeAssetObjectProperties:break;
+                case ObjectChangeKind.ChangeAssetObjectProperties:
+                    stream.GetChangeAssetObjectPropertiesEvent(i,out var assetEdit);AssetEdited(assetEdit.instanceId);break;
                 default:structure=true;break;
             }
         }
     }
     static partial void ResetSync(){
-        seeding?.Dispose();seeding=null;initial=false;deferred.Clear();Identity.live=false;values.Clear();pending.Clear();revisions.Clear();incoming.Clear();visible.Clear();dirty.Clear();ClearMore();
+        seeding?.Dispose();seeding=null;initial=false;deferred.Clear();ClearHierarchy();Identity.live=false;values.Clear();pending.Clear();revisions.Clear();incoming.Clear();visible.Clear();dirty.Clear();ClearMore();
     }
     static void Put(string key,byte[] value){
         if(values.TryGetValue(key,out var prev)&&prev.SequenceEqual(value))return;
@@ -138,7 +143,7 @@ internal static partial class Room {
         if(debug)Debug.Log("KyCollab sent "+pending.Count+" changes "+string.Join(", ",pending.Keys.Take(12)));
         pending.Clear();
     }
-    static partial void Seed(){initial=true;seeding=Walk();}
+    static partial void Seed(){initial=true;CaptureEnvironment();seeding=Walk();}
     static void AdvanceSeed(){
         if(seeding==null)return;
         double until=Now+.005;
@@ -156,6 +161,7 @@ internal static partial class Room {
             uint seq=r.ReadUInt32();string who=r.Str();bool conflict=r.ReadInt32()!=0;string key=r.Str();byte[] b=r.Blob();
             if(revisions.TryGetValue(key,out uint old)&&old>=seq)continue;
             revisions[key]=seq;
+            if(key.StartsWith("p/",StringComparison.Ordinal))deferred.Remove(key.Substring(2));
             if(conflict)warning="Concurrent edit by "+who+" on "+key;
             values.TryGetValue(key,out var prev);
             bool historyAck=waiting!=null&&waiting.key==key&&who==name;
@@ -165,12 +171,16 @@ internal static partial class Room {
     }
     static partial void Restore(){Apply();Identity.live=true;structure=true;}
     static partial void Sync(){
+        RetryHierarchy();
         Apply();
         if(incoming.Count!=0)return;
         if(structure)Scan();
         if(deferred.Count>0&&Now>retryRefs){
             retryRefs=Now+1;
-            foreach(var kv in deferred.Take(64).ToArray()){
+            if(nextRef>=deferred.Count)nextRef=0;
+            var refs=deferred.Skip(nextRef).Take(256).ToArray();
+            nextRef+=refs.Length;
+            foreach(var kv in refs){
                 deferred.Remove(kv.Key);
                 if(values.TryGetValue("p/"+kv.Key,out var latest)&&latest==kv.Value)ApplyDetails("p",kv.Key,kv.Value);
             }
@@ -183,7 +193,7 @@ internal static partial class Room {
         }
         dirty.Clear();
         foreach(var t in Selection.transforms)if(t&&Eligible(t.gameObject))TransformRecord(t);
-        More();AssetTick();Flush();
+        More();ExtendedTick();AssetTick();Flush();
     }
     static bool Eligible(GameObject go)=>go&&go.scene.IsValid()&&go.scene.isLoaded&&!string.IsNullOrEmpty(go.scene.path)&&
         !EditorSceneManager.IsPreviewScene(go.scene)&&(go.hideFlags&HideFlags.DontSaveInEditor)==0;
@@ -195,12 +205,14 @@ internal static partial class Room {
             var s=SceneManager.GetSceneAt(i);
             if(!s.isLoaded||string.IsNullOrEmpty(s.path)||EditorSceneManager.IsPreviewScene(s))continue;
             var sk="s/"+AssetDatabase.AssetPathToGUID(s.path);
+            if(!values.ContainsKey(sk)&&ready&&!initial&&assets)upload.Add(s.path);
             seen.Add(sk);Put(sk,Wire.Pack(w=>w.Str(s.path)));
             foreach(var root in s.GetRootGameObjects())foreach(var t in root.GetComponentsInChildren<Transform>(true)){
                 var go=t.gameObject;if(!Eligible(go))continue;
                 var id=Identity.Id(go);var key="g/"+id;seen.Add(key);
                 if(!visible.Contains(key)||!values.TryGetValue(key,out var existing)||existing.Length==0){
                     var asset=PrefabUtility.IsAnyPrefabInstanceRoot(go)?PrefabUtility.GetPrefabAssetPathOfNearestInstanceRoot(go):"";
+                    if(asset.Length>0&&ready&&!initial&&assets)QueueDependencies(asset);
                     Put(key,Wire.Pack(w=>{w.Str(s.path);w.Write(t is RectTransform);w.Str(Identity.Id(t));w.Str(asset);w.Str(t.parent?Identity.Id(t.parent.gameObject):"");w.Write(t.GetSiblingIndex());w.Write(Primitive(go));}));
                 }
                 Header(go);TransformRecord(t);
@@ -224,52 +236,73 @@ internal static partial class Room {
     static void TransformRecord(Transform t){
         Put("t/"+Identity.Id(t.gameObject),Wire.Pack(w=>{w.Vec(t.localPosition);w.Rot(t.localRotation);w.Vec(t.localScale);}));
     }
+    static bool IsManaged(string key,byte[] bytes)=>key.StartsWith("p/",StringComparison.Ordinal)&&bytes.Length>=4&&BitConverter.ToInt32(bytes,0)==(int)SerializedPropertyType.ManagedReference;
     static void Apply(){
         if(incoming.Count==0)return;
         applying=true;
         try{
             var batch=incoming.ToArray();incoming.Clear();
+            // Parents and array sizes must exist before their children, also on reconnect.
+            if(batch.Length>1&&batch.Any(e=>e.Key.EndsWith(".Array.size",StringComparison.Ordinal)||IsManaged(e.Key,e.Value)))
+                batch=batch.OrderBy(e=>e.Key.StartsWith("p/",StringComparison.Ordinal)?e.Key.Count(c=>c=='.')*2+(e.Key.EndsWith(".Array.size",StringComparison.Ordinal)?0:1):0).ToArray();
             var budget=Now+.007;int properties=0;
             foreach(var kv in batch)if(kv.Key.StartsWith("s/")){
                 string path=AssetDatabase.GUIDToAssetPath(kv.Key.Substring(2));
-                if(!path.StartsWith("Assets/")||!path.EndsWith(".unity"))continue;
+                if(!path.StartsWith("Assets/",StringComparison.Ordinal)||!path.EndsWith(".unity",StringComparison.OrdinalIgnoreCase)){
+                    if(kv.Value.Length>0)WaitHierarchy(kv.Key,kv.Value);else HierarchyReady(kv.Key);
+                    continue;
+                }
                 var s=SceneManager.GetSceneByPath(path);
-                if(kv.Value.Length>0&&!s.isLoaded)EditorSceneManager.OpenScene(path,OpenSceneMode.Additive);
+                if(kv.Value.Length>0&&!s.isLoaded){
+                    if(!File.Exists(path)){WaitHierarchy(kv.Key,kv.Value);continue;}
+                    EditorSceneManager.OpenScene(path,OpenSceneMode.Additive);
+                }
                 if(kv.Value.Length==0&&s.isLoaded&&SceneManager.sceneCount>1){
                     if(!s.isDirty)EditorSceneManager.CloseScene(s,true);else warning="Save locally before closing "+path;
                 }
+                HierarchyReady(kv.Key);
             }
             foreach(var kv in batch)if(kv.Key.StartsWith("g/")&&kv.Value.Length!=0){
                 var id=kv.Key.Substring(2);
                 using(var r=Wire.Read(kv.Value)){
                     var s=SceneManager.GetSceneByPath(r.Str());bool rect=r.ReadBoolean();string tid=r.Str(),asset=r.Str(),parent=r.Str();int index=r.ReadInt32();
-                    if(!s.isLoaded)continue;
+                    if(!s.isLoaded){WaitHierarchy(kv.Key,kv.Value);continue;}
                     var go=Identity.Find(id) as GameObject;
+                    bool created=false;
                     if(!go){
                         var par=Identity.Find(parent) as GameObject;
+                        if(parent.Length>0&&!par){WaitHierarchy(kv.Key,kv.Value);continue;}
                         if(par&&PrefabUtility.IsPartOfPrefabInstance(par)&&index>=0&&index<par.transform.childCount){
                             var child=par.transform.GetChild(index).gameObject;
                             if(PrefabUtility.GetCorrespondingObjectFromSource(child))go=child;
                         }
-                        if(!go&&asset.StartsWith("Assets/")&&asset.EndsWith(".prefab")){
+                        if(!go&&(asset.StartsWith("Assets/",StringComparison.Ordinal)||asset.StartsWith("Packages/",StringComparison.Ordinal))){
                             var prefab=AssetDatabase.LoadAssetAtPath<GameObject>(asset);
-                            if(prefab)go=PrefabUtility.InstantiatePrefab(prefab,s) as GameObject;
+                            if(!prefab){WaitHierarchy(kv.Key,kv.Value);continue;}
+                            go=PrefabUtility.InstantiatePrefab(prefab,s) as GameObject;
+                            if(!go){WaitHierarchy(kv.Key,kv.Value);continue;}
                         }
                         if(!go&&r.BaseStream.Position<r.BaseStream.Length){go=CreatePrimitive(r.ReadByte());if(go&&go.scene!=s)SceneManager.MoveGameObjectToScene(go,s);}
                         if(!go){go=rect?new GameObject("Shared",typeof(RectTransform)):new GameObject("Shared");SceneManager.MoveGameObjectToScene(go,s);}
+                        created=true;
                     }
                     Identity.Bind(id,go);Identity.Bind(tid,go.transform);visible.Add(kv.Key);
+                    HierarchyReady(kv.Key);
+                    if(created)ReplayObject(id);
                 }
             }
+            ReplayCreatedObjects();
             foreach(var kv in batch)if(kv.Key.StartsWith("x/")&&kv.Value.Length>0){
-                var go=Identity.Find(kv.Key.Substring(2)) as GameObject;if(!go||!Eligible(go))continue;
+                var go=Identity.Find(kv.Key.Substring(2)) as GameObject;if(!go||!Eligible(go)){WaitHierarchy(kv.Key,kv.Value);continue;}
                 using(var r=Wire.Read(kv.Value)){
-                    var scene=SceneManager.GetSceneByPath(r.Str());var parent=Identity.Find(r.Str()) as GameObject;int order=r.ReadInt32();
+                    var scene=SceneManager.GetSceneByPath(r.Str());string parentId=r.Str();var parent=Identity.Find(parentId) as GameObject;int order=r.ReadInt32();
+                    if(!scene.isLoaded||(parentId.Length>0&&!parent)){WaitHierarchy(kv.Key,kv.Value);continue;}
                     Transform t=go.transform;
                     if(parent&&parent.transform.IsChildOf(t))continue;
                     if(t.parent!=(parent?parent.transform:null))t.SetParent(parent?parent.transform:null,false);
                     if(!parent&&scene.isLoaded&&go.scene!=scene)SceneManager.MoveGameObjectToScene(go,scene);
                     if(t.GetSiblingIndex()!=order)t.SetSiblingIndex(order);
+                    HierarchyReady(kv.Key);
                 }
             }
             foreach(string kind in new[]{"a","c","t","p","f","g"})foreach(var kv in batch){
@@ -280,6 +313,7 @@ internal static partial class Room {
                 string id=kv.Key.Substring(2);var b=kv.Value;
                 if(kind=="g"){
                     if(b.Length!=0)continue;
+                    HierarchyReady(kv.Key);HierarchyReady("x/"+id);
                     var go=Identity.Find(id) as GameObject;if(Eligible(go))Object.DestroyImmediate(go);
                     visible.Remove(kv.Key);continue;
                 }

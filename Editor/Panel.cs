@@ -46,7 +46,7 @@ internal sealed partial class Panel:EditorWindow {
         var badge=GUILayoutUtility.GetRect(15,18,GUILayout.Width(15));
         EditorGUI.DrawRect(new Rect(badge.x,badge.y+4,6,14),mint);
         EditorGUI.DrawRect(new Rect(badge.x+8,badge.y,6,14),mint);
-        GUILayout.Label("KyCollab",Label(15,true));GUILayout.FlexibleSpace();
+        GUILayout.Label("KyCollab  0.5.0",Label(15,true));GUILayout.FlexibleSpace();
         bool online=Account.Signed||Room.ready;
         GUILayout.Label(online?"Signed in · "+(Account.Signed?Account.Name:Room.name):"Signed out",Label(11,true,online&&EditorGUIUtility.isProSkin?mint:muted));
         EditorGUILayout.EndHorizontal();
@@ -91,8 +91,9 @@ internal sealed partial class Panel:EditorWindow {
             }
         }
         Gap(8);
+        Extra();
         options=EditorGUILayout.Foldout(options,"Session options",true);
-        if(options){Extra();Room.debug=EditorGUILayout.ToggleLeft("Debug logging",Room.debug);}
+        if(options){Room.debug=EditorGUILayout.ToggleLeft("Debug logging",Room.debug);}
     }
     void Live(){
         if(!Room.ready){GUILayout.Label(Room.status,Label(14,true));if(GUILayout.Button("Cancel"))Room.Leave();return;}

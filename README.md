@@ -14,12 +14,36 @@ Sharing sends a snapshot of Assets, Packages and ProjectSettings including scrip
 
 Install KyCollab in a blank project using the same Unity version. In **Tools → KyCollab → Join**, sign in, enter the code and optional room password, then press **Join session**. A matching active scene joins directly. KyCollab looks for a previously downloaded copy under Documents/KyCollab by the host account, scene path and scene GUID, even when the code changes. If found, it checks the shared snapshot and downloads only missing or changed blocks. Otherwise it creates a fresh copy. Wait for **Project shared** before joining to pick up saved file changes. Review the files before opening. **Open project and join** launches the fresh copy. Only approve trusted projects. Unity imports packages and can execute scripts and plugins. If sign-in expires, sign in again and enter the code. Verified download blocks in the local KyCollab cache are reused across starter projects. Updates are staged separately. Approve **Update copy and join** to apply the changes. Replaced files go into Library/KyCollabBackups. Unchanged host files retain local edits. A conflict prompts before replacing your local version. New changes to a shared scene are still authoritative when joining live.
 
-## Geometry in 0.4.0
+## What syncs in 0.5.0
 
-Update both editors to the same KyCollab version. For ProBuilder, install the same ProBuilder version on both sides (tested on 5.2.4). Built-in primitives carry a shape hint. ProBuilder sends editable geometry and rebuilds the local mesh and collider. Geometry changes are atomic per mesh and capped at 8 MiB per edit. Existing broken objects are not automatically recovered from previous rooms.
+Update **both editors** before starting a new room. In **Tools → KyCollab → Users**, turn on **Sync assets with trusted collaborators** on both sides for files and scripts. The window shows the version, pending code reviews, missing component names, queued files and waiting references. Each editor uses its own project folder.
 
-## During editing
+| Changes | Transfer |
+| --- | --- |
+| Scene hierarchy, names, activation, tag and layer assignments, static flags, parenting, order, transforms, RectTransforms | Live in saved scenes |
+| Add or remove components, UI, TMP, cameras, lights, renderers, colliders, custom scripts, event bindings | Live through Unity serialized fields |
+| Numbers, vectors, colors, arrays, nested lists, object references, curves, gradients, exposed references and ordinary serializable managed types | Per-field changes. Array sizes and managed types apply before children. Both editors need compatible types. |
+| Built-in shapes and ProBuilder | Primitive recreation and editable ProBuilder geometry. Use the same ProBuilder version on both sides. Limit 8 MiB per geometry edit. |
+| Prefabs, imported models and additive scenes | Wait for missing sources and parents. Import files to resume pending changes. New saved scene files require approval. Open scenes are never replaced by a file import. |
+| Active scene environment | Fog, ambient colors and intensity, skybox, sun, reflection settings, and lighting settings and data asset assignments. Select the same active scene to apply waiting settings. |
+| Materials, terrain data, ScriptableObjects, textures, meshes, models, shaders, VFX graphs, fonts, UI Toolkit files, input actions, audio, video, animation clips, controllers, timelines, mixers and data files | On save or import with metadata. **Auto-save edited data assets** optionally saves dirty materials, clips, controllers and supported data assets after one idle second. |
+| Light baking | At bake completion, queue saved lighting data and dependencies, including lightmaps and shadow masks. This does not distribute the bake. Matching results depend on asset size, scene IDs, pipeline and import settings. |
+| ProjectSettings, package dependencies, binaries and files above the live limit | Host saves and uses **Refresh shared copy**. Use the updated shared copy for the next room. |
 
-Use **Users** for presence and your own undo history. Ordinary scene edits stream live. Enable trusted asset sync on both sides for supported imported assets up to 8 MiB. Scripts require approval. The initial project snapshot is separate from live edits. Refresh it manually for new joiners. Never share the same working directory between two Unity editors.
+### New scripts and missing components
 
-Alpha limitations include complex prefab changes, project-specific dependencies, large scenes, unsupported serialized fields and structural undo. Keep version control. Save work before leaving. A relay restart ends rooms.
+Adding a custom component offers its source under Assets and local assembly definition. Small source folders with up to 24 scripts include sibling helpers and inspectors, including scripts in subfolders. Review what is in those folders before enabling sync. C#, assembly definitions, assembly references and scene files require explicit review. Open **Users → Review incoming files** and inspect each file. Use **Review and import all** for related files that need to compile together. Unity recompiles, KyCollab reconnects and the room replays component fields.
+
+If a dependency is outside the folder, select the source folder or asset in the Project window and use **Assets → KyCollab → Send selected files and dependencies**. Unity cannot infer every C# dependency. Fix any red Console errors, install missing packages in both editors and use **Retry missing components** if needed. No manual copying of DLLs is required for ordinary custom scripts.
+
+### Limits and recovery
+
+The live limit is 48 MiB per file including metadata. Above 8 MiB, transfers use 2 MiB pieces and SHA-256 verification. Uploads stop at 80 MiB of estimated total room state to leave space for edits in the 96 MiB relay. If a file is too large or the room fills, save, refresh the shared copy and use a fresh room. The project snapshot has a separate 12 GiB limit. File changes are whole-file replacements. Originals go under Library/KyCollabBackups. File deletes, moves and GUID conflicts require reconciliation. The file types are listed in Editor/Assets.cs.
+
+The relay orders writes per property. **Undo mine** and **Redo mine** cover acknowledged property, transform and parent/order changes. They do not reverse file imports, deletions or complex structural operations. Save before leaving. A relay restart ends rooms. Avoid editing while disconnected.
+
+Editor-only plugin. Nonserialized state, runtime-only changes, generated meshes outside ProBuilder, cyclic or shared managed object graphs, some native fields, and complex nested prefab structural overrides can diverge. Third-party package data outside Unity serialization needs matching packages and saved files. Use version control for project recovery.
+
+### Tested in Unity 2022.3.62f3
+
+Two local editors with separate projects verified late join, nested list and managed-type edits, gradients, references, fog, ambient intensity, undo and redo, reconnect, PNG and JSON imports, a previously absent prefab and additive scene, and deletion. Another pair started without a component script or its helper on the guest. Automatic discovery, batch approval, a real domain reload, field recovery and a SHA-256 checked 9 MiB asset passed. Full VR builds and matching baked lighting across machines were not tested.

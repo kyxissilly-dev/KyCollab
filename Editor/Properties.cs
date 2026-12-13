@@ -17,7 +17,7 @@ internal static partial class Room {
     static readonly Stack<Change> undo=new Stack<Change>(),redo=new Stack<Change>();
     static Change waiting;
     static bool reversing;
-    static partial void ClearMore(){meshVersions.Clear();confirmed.Clear();undo.Clear();redo.Clear();waiting=null;ResetAssets();}
+    static partial void ClearMore(){ResetExtended();meshVersions.Clear();confirmed.Clear();undo.Clear();redo.Clear();waiting=null;ResetAssets();}
     static partial void ResetAssets();
     static partial void Remember(string key,byte[] before,byte[] after,uint revision,bool local){
         confirmed.TryGetValue(key,out var previous);confirmed[key]=after;
@@ -52,7 +52,8 @@ internal static partial class Room {
             var type=c.GetType();counts.TryGetValue(type,out int n);counts[type]=n+1;
             var key="c/"+Identity.Id(c);
             seen.Add(key);
-            Put(key,Wire.Pack(w=>{w.Str(id);w.Str(type.AssemblyQualifiedName);w.Write(n);}));
+            Put(key,Wire.Pack(w=>{w.Str(id);w.Str(type.AssemblyQualifiedName);w.Write(n);w.Str(SourcePath(c));}));
+            if(!visible.Contains(key)&&ready&&!initial&&assets&&c is MonoBehaviour behaviour)OfferSource(behaviour);
             if(!visible.Contains(key)||rescan)Changed(c);
         }
     }
@@ -68,17 +69,28 @@ internal static partial class Room {
             try{CaptureBuilder(component);}catch(Exception e){warning=e.GetBaseException().Message;if(debug)Debug.LogException(e);}
             return;
         }
-        var id=Identity.Id(o);
+        CaptureFields(o,Identity.Id(o));
+    }
+    static void CaptureFields(Object o,string id){
+        var component=o as Component;
+        HashSet<long> visited=null;
+        string newNode=null;
         using(var so=new SerializedObject(o)){
             var p=so.GetIterator();bool enter=true;
             while(p.Next(enter)){
                 enter=true;
                 string path=p.propertyPath;
-                if(!Allowed(path)||Generated(component,path)){enter=false;continue;}
+                if(!Allowed(path)||component&&Generated(component,path)){enter=false;continue;}
                 var type=p.propertyType;
-                if(type==SerializedPropertyType.Generic||type==SerializedPropertyType.ManagedReference)continue;
+                if(type==SerializedPropertyType.Generic)continue;
+                if(type==SerializedPropertyType.FixedBufferSize){enter=false;continue;}
                 enter=false;
-                if(type==SerializedPropertyType.Gradient||type==SerializedPropertyType.FixedBufferSize||type==SerializedPropertyType.ExposedReference)continue;
+                if(type==SerializedPropertyType.ManagedReference&&p.managedReferenceValue!=null){
+                    if(visited==null)visited=new HashSet<long>();
+                    enter=visited.Add(p.managedReferenceId);
+                }
+                string field="p/"+id+"/"+path;
+                if(deferred.ContainsKey(id+"/"+path))continue;
                 try {
                     var bytes=Wire.Pack(w=>{
                         w.Write((int)type);
@@ -90,6 +102,9 @@ internal static partial class Room {
                             case SerializedPropertyType.Float:w.Write(p.doubleValue);break;
                             case SerializedPropertyType.String:w.Str(p.stringValue);break;
                             case SerializedPropertyType.ObjectReference:w.Str(Identity.Id(p.objectReferenceValue));break;
+                            case SerializedPropertyType.ExposedReference:w.Str(Identity.Id(p.exposedReferenceValue));break;
+                            case SerializedPropertyType.Gradient:WriteGradient(w,p.gradientValue);break;
+                            case SerializedPropertyType.ManagedReference:w.Str(p.managedReferenceFullTypename);break;
                             case SerializedPropertyType.Vector2:var v=p.vector2Value;w.Write(v.x);w.Write(v.y);break;
                             case SerializedPropertyType.Vector3:w.Vec(p.vector3Value);break;
                             case SerializedPropertyType.Vector4:var v4=p.vector4Value;w.Write(v4.x);w.Write(v4.y);w.Write(v4.z);w.Write(v4.w);break;
@@ -107,7 +122,13 @@ internal static partial class Room {
                                 foreach(var k in curve.keys){w.Write(k.time);w.Write(k.value);w.Write(k.inTangent);w.Write(k.outTangent);w.Write(k.inWeight);w.Write(k.outWeight);w.Write((int)k.weightedMode);}break;
                         }
                     });
-                    if(bytes.Length>4&&bytes.Length<1024*1024)Put("p/"+id+"/"+path,bytes);
+                    if(newNode!=null&&!path.StartsWith(newNode,StringComparison.Ordinal))newNode=null;
+                    if(type==SerializedPropertyType.ManagedReference&&newNode==null&&values.TryGetValue(field,out var oldType)&&!oldType.SequenceEqual(bytes))
+                        newNode=path+".";
+                    // Changing a polymorphic type resets its child fields even when some values match.
+                    if(newNode!=null&&path.StartsWith(newNode,StringComparison.Ordinal))values.Remove(field);
+                    if(bytes.Length>4&&bytes.Length<1024*1024)Put(field,bytes);
+                    else if(bytes.Length>=1024*1024)warning="Property exceeds 1 MiB: "+path;
                 }catch(Exception e){if(debug)Debug.LogWarning("KyCollab skipped "+path+" "+e.Message);}
             }
         }
@@ -119,6 +140,7 @@ internal static partial class Room {
             if(kind=="f"){ApplyBuilder(id,bytes);return;}
             if(kind=="c"){
                 var c=Identity.Find(id) as Component;
+                missing.Remove(id);
                 if(bytes.Length==0){
                     if(c&&!(c is Transform)&&Eligible(c.gameObject)){
                         if(Builder(c))meshVersions.Remove(c);
@@ -129,33 +151,48 @@ internal static partial class Room {
                 using(var r=Wire.Read(bytes)){
                     var go=Identity.Find(r.Str()) as GameObject;if(!Eligible(go))return;
                     string typeName=r.Str();int n=r.ReadInt32();
-                    var type=Type.GetType(typeName,false);
-                    if(type==null||!typeof(Component).IsAssignableFrom(type)||type.IsAbstract||typeof(Transform).IsAssignableFrom(type)){warning="Unavailable component "+typeName;return;}
-                    if(!c||c.gameObject!=go){
+                    string script=r.BaseStream.Position<r.BaseStream.Length?r.Str():"";
+                    var type=ResolveComponent(typeName,script);
+                    if(type==null||!typeof(Component).IsAssignableFrom(type)||type.IsAbstract||typeof(Transform).IsAssignableFrom(type)){RequestSource(id);missing[id]=typeName.Split(',')[0]+(script==""?"":" • "+script);return;}
+                    if(!c||c.gameObject!=go||c.GetType()!=type){
                         var matches=go.GetComponents(type).Where(x=>x&&x.GetType()==type).ToArray();
                         c=n>=0&&n<matches.Length?matches[n]:go.AddComponent(type);
                     }
                     if(c){Identity.Bind(id,c);visible.Add("c/"+id);}
+                    else missing[id]=type.Name+" • Unity could not attach this component";
                 }
                 return;
             }
             if(kind!="p"||bytes.Length==0)return;
             int slash=id.IndexOf('/');if(slash<1)return;
-            var obj=Identity.Find(id.Substring(0,slash)) as Component;
-            if(!obj||!Eligible(obj.gameObject))return;
-            string path=id.Substring(slash+1);if(!Allowed(path)||Generated(obj,path)||Builder(obj))return;
+            string key=id.Substring(0,slash),path=id.Substring(slash+1);
+            if(!Allowed(path))return;
+            if(key.StartsWith("!bake",StringComparison.Ordinal)){ApplyBaking(key.Substring(5),path,id,bytes);return;}
+            bool environment=key.StartsWith("!env",StringComparison.Ordinal);
+            var scene=environment?SceneFor(key.Substring(4)):default;
+            if(environment&&(!scene.isLoaded||scene!=UnityEngine.SceneManagement.SceneManager.GetActiveScene())){Defer(id,bytes);return;}
+            var component=environment?null:Identity.Find(key) as Component;
+            if(!environment&&(!component||!Eligible(component.gameObject)||Generated(component,path)||Builder(component)))return;
+            Object obj=environment?Unsupported.GetRenderSettings():component;
+            if(!obj)return;
             using(var so=new SerializedObject(obj))using(var r=Wire.Read(bytes)){
                 var p=so.FindProperty(path);if(p==null||!p.editable||p.propertyType!=(SerializedPropertyType)r.ReadInt32())return;
+                if(environment&&!EnvironmentField(path))return;
                 switch(p.propertyType){
                     case SerializedPropertyType.ArraySize:int size=r.ReadInt32();if(size<0||size>100000)return;p.intValue=size;break;
                     case SerializedPropertyType.Integer:case SerializedPropertyType.Enum:case SerializedPropertyType.LayerMask:case SerializedPropertyType.Character:p.longValue=r.ReadInt64();break;
                     case SerializedPropertyType.Boolean:p.boolValue=r.ReadBoolean();break;
                     case SerializedPropertyType.Float:p.doubleValue=r.ReadDouble();break;
                     case SerializedPropertyType.String:p.stringValue=r.Str();break;
+                    case SerializedPropertyType.Gradient:p.gradientValue=ReadGradient(r);break;
+                    case SerializedPropertyType.ManagedReference:if(!AssignManaged(p,r.Str()))return;break;
+                    case SerializedPropertyType.ExposedReference:
                     case SerializedPropertyType.ObjectReference:
                         string target=r.Str();Object value=Identity.Find(target);
-                        if(target!=""&&!value){if(deferred.Count<4096)deferred[id]=bytes;warning="Waiting for referenced object on "+path;return;}
-                        p.objectReferenceValue=value;break;
+                        if(target!=""&&!value){Defer(id,bytes);return;}
+                        deferred.Remove(id);
+                        if(p.propertyType==SerializedPropertyType.ExposedReference)p.exposedReferenceValue=value;
+                        else p.objectReferenceValue=value;break;
                     case SerializedPropertyType.Vector2:p.vector2Value=new Vector2(r.ReadSingle(),r.ReadSingle());break;
                     case SerializedPropertyType.Vector3:p.vector3Value=r.Vec();break;
                     case SerializedPropertyType.Vector4:p.vector4Value=new Vector4(r.ReadSingle(),r.ReadSingle(),r.ReadSingle(),r.ReadSingle());break;
@@ -176,8 +213,8 @@ internal static partial class Room {
                     default:return;
                 }
                 if(so.ApplyModifiedPropertiesWithoutUndo()){
-                    if(PrefabUtility.IsPartOfPrefabInstance(obj))PrefabUtility.RecordPrefabInstancePropertyModifications(obj);
-                    EditorSceneManager.MarkSceneDirty(obj.gameObject.scene);
+                    if(component&&PrefabUtility.IsPartOfPrefabInstance(component))PrefabUtility.RecordPrefabInstancePropertyModifications(component);
+                    EditorSceneManager.MarkSceneDirty(environment?scene:component.gameObject.scene);
                 }
             }
         }catch(Exception e){warning="Could not apply "+id+" • "+e.Message;if(debug)Debug.LogException(e);}
