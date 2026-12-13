@@ -71,6 +71,7 @@ internal static partial class Room {
         ".cs",".asmdef",".asmref",".unity"
     };
     static readonly HashSet<string> codeFiles=new HashSet<string>(StringComparer.OrdinalIgnoreCase){".cs",".asmdef",".asmref"};
+    static readonly HashSet<string> resend=new HashSet<string>();
     static readonly HashSet<string> offeredSources=new HashSet<string>();
     static readonly HashSet<string> upload=new HashSet<string>();
     static readonly HashSet<string> inFlight=new HashSet<string>();
@@ -92,7 +93,7 @@ internal static partial class Room {
         },TaskScheduler.Default);
     }
     static partial void ResetAssets(){
-        generation++;offeredSources.Clear();scriptPaths.Clear();upload.Clear();reviews.Clear();suppressed.Clear();saved.Clear();inFlight.Clear();
+        generation++;resend.Clear();offeredSources.Clear();scriptPaths.Clear();upload.Clear();reviews.Clear();suppressed.Clear();saved.Clear();inFlight.Clear();
         changedAssets.Clear();requested.Clear();lastFile="";ClearChunks();while(work.TryDequeue(out _)){}
     }
     static bool AllowedFile(string path){
@@ -140,16 +141,49 @@ internal static partial class Room {
     static void OfferSource(MonoBehaviour behaviour){
         string path=SourcePath(behaviour);
         if(!path.StartsWith("Assets/",StringComparison.Ordinal)||!offeredSources.Add(path))return;
-        Imported(path);
+        foreach(string source in RelatedScripts(path))Imported(source);
+    }
+    static IEnumerable<string> RelatedScripts(string path){
+        yield return path;
         // Ship small related script groups together, including custom inspectors and helper types.
         string folder=Path.GetDirectoryName(path)?.Replace('\\','/');
         if(folder!=null&&folder.StartsWith("Assets/",StringComparison.Ordinal)){
             var group=AssetDatabase.FindAssets("t:MonoScript",new[]{folder}).Select(AssetDatabase.GUIDToAssetPath)
                 .Where(p=>p.EndsWith(".cs",StringComparison.OrdinalIgnoreCase)).Take(25).ToArray();
-            if(group.Length<=24)foreach(var sibling in group)Imported(sibling);
+            if(group.Length<=24)foreach(var sibling in group)yield return sibling;
         }
         var asm=UnityEditor.Compilation.CompilationPipeline.GetAssemblyDefinitionFilePathFromScriptPath(path);
-        if(!string.IsNullOrEmpty(asm))Imported(asm);
+        if(!string.IsNullOrEmpty(asm))yield return asm;
+    }
+    internal static string[] ScriptsFor(GameObject go){
+        if(!go)return Array.Empty<string>();
+        return go.GetComponents<MonoBehaviour>().Where(c=>c).Select(SourcePath)
+            .Where(p=>p.StartsWith("Assets/",StringComparison.Ordinal)).Distinct()
+            .SelectMany(RelatedScripts).Distinct().Where(p=>AllowedFile(p)&&File.Exists(p)).OrderBy(p=>p).ToArray();
+    }
+    internal static void SendObjectScripts(){
+        var paths=ScriptsFor(Selection.activeGameObject);
+        if(paths.Length==0){warning="Select a scene object with project scripts, or send a folder from the Project window.";return;}
+        if(EditorUtility.DisplayDialog("Send scripts for selection?",string.Join("\n",paths)+"\nEveryone in the room can review these files.","Send","Cancel"))
+            SendAgain(paths);
+    }
+    internal static void SendAgain(IEnumerable<string> paths){
+        if(!ready||!assets)return;
+        foreach(var path in paths){resend.Add(path);upload.Add(path);}
+        lastFile="Requested resend of "+resend.Count+" files";
+    }
+    internal static void CheckSharedScripts(){
+        if(!ready||!assets)return;
+        int count=0;
+        foreach(var entry in values.ToArray()){
+            if(!entry.Key.StartsWith("a/Assets/",StringComparison.Ordinal)||entry.Value.Length==0||
+                !codeFiles.Contains(Path.GetExtension(entry.Key)))continue;
+            var path=entry.Key.Substring(2);
+            deliveredAssets.Remove(path);
+            ApplyAsset(path,entry.Value);count++;
+        }
+        foreach(string id in missing.Keys)RequestSource(id);
+        lastFile=count==0?"No scripts shared yet. Ask the sender to select the object and send its scripts.":"Checking "+count+" shared code files";
     }
     [MenuItem("Assets/KyCollab/Send selected files and dependencies",true)]
     static bool CanShare()=>ready&&assets&&Selection.assetGUIDs.Length>0;
@@ -168,7 +202,7 @@ internal static partial class Room {
         files.RemoveWhere(p=>!AllowedFile(p)||!File.Exists(p));
         if(files.Count==0){warning="Select supported files under Assets.";return;}
         if(!EditorUtility.DisplayDialog("Send saved assets?",files.Count+" files with dependencies. Check for private data. Code and scenes need approval.","Send","Cancel"))return;
-        upload.UnionWith(files);
+        SendAgain(files);
     }
     static partial void AssetTick(){
         for(int i=0;i<6&&work.TryDequeue(out var task);i++)task();
@@ -178,7 +212,7 @@ internal static partial class Room {
         foreach(string item in upload.Take(4).ToArray()){
             string path=item;
             if(inFlight.Contains(path))continue;
-            upload.Remove(path);inFlight.Add(path);int g=generation;
+            upload.Remove(path);inFlight.Add(path);bool force=resend.Remove(path);int g=generation;
             Background(()=>{
                 try{
                     if(!AllowedFile(path)||!File.Exists(path)||!File.Exists(path+".meta"))return;
@@ -188,9 +222,9 @@ internal static partial class Room {
                     work.Enqueue(()=>{
                         if(g!=generation)return;
                         if(suppressed.TryGetValue(path,out var cached)){
-                            suppressed.Remove(path);if(cached.SequenceEqual(bytes))return;
+                            suppressed.Remove(path);if(!force&&cached.SequenceEqual(bytes))return;
                         }
-                        PublishAsset(path,bytes);
+                        PublishAsset(path,bytes,force);
                     });
                 }finally{work.Enqueue(()=>{if(g==generation)inFlight.Remove(path);});}
             });
@@ -314,6 +348,10 @@ internal sealed partial class Panel {
             if(GUILayout.Button("Retry missing components"))Room.RetryMissing();
         }
         if(!Room.assets){Hint("Scene edits only. Enable on both sides for saved assets and code.");return;}
+        EditorGUILayout.BeginHorizontal();
+        if(GUILayout.Button("Check shared scripts"))Room.CheckSharedScripts();
+        if(GUILayout.Button("Send selected scripts"))Room.SendObjectScripts();
+        EditorGUILayout.EndHorizontal();
         Room.autoSave=EditorGUILayout.ToggleLeft("Auto-save edited data assets after 1 second",Room.autoSave);
         if(Room.PendingHierarchy>0)Hint(Room.PendingHierarchy+" hierarchy changes waiting for scenes, parents or prefabs");
         if(Room.Queued>0)Hint(Room.Queued+" files queued");

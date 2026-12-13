@@ -26,11 +26,11 @@ internal static partial class Room {
     static void ClearChunks(){
         assetTicket++;chunkPaths.Clear();assembling.Clear();deliveredAssets.Clear();outboundAssets.Clear();
     }
-    static void PublishAsset(string path,byte[] bytes){
+    static void PublishAsset(string path,byte[] bytes,bool force=false){
         if(!AllowedFile(path))return;
         if(bytes.Length>AssetMaximum){warning="Asset exceeds the 48 MiB live limit. Refresh the shared project: "+path;return;}
         int ticket=++assetTicket,g=generation;outboundAssets[path]=ticket;
-        if(bytes.Length<=AssetInline){CommitAsset(path,bytes,null);return;}
+        if(bytes.Length<=AssetInline){CommitAsset(path,bytes,null,force);return;}
         Background(()=>{
             byte[] digest;
             using(var sha=SHA256.Create())digest=sha.ComputeHash(bytes);
@@ -46,11 +46,11 @@ internal static partial class Room {
             var manifest=Wire.Pack(w=>{w.Write(ManifestMagic);w.Write(digest);w.Write(bytes.Length);w.Write(count);});
             work.Enqueue(()=>{
                 if(g!=generation||!outboundAssets.TryGetValue(path,out int latest)||latest!=ticket)return;
-                CommitAsset(path,manifest,slices);
+                CommitAsset(path,manifest,slices,force);
             });
         });
     }
-    static void CommitAsset(string path,byte[] content,byte[][] slices){
+    static void CommitAsset(string path,byte[] content,byte[][] slices,bool force){
         string hash=AssetPathHash(path),prefix="a/"+ChunkPrefix+hash+"/",key="a/"+path;
         var edits=new Dictionary<string,byte[]>();
         // Fixed slots replace earlier transfers without accumulating their payloads in relay state.
@@ -67,7 +67,11 @@ internal static partial class Room {
         // Free old slots first, then publish all slices before the manifest selects the new transfer.
         foreach(var item in edits)if(item.Value.Length==0)Put(item.Key,item.Value);
         if(slices!=null)for(int i=0;i<slices.Length;i++)Put(SliceKey(hash,i),slices[i]);
-        Put(key,content);lastFile="Queued "+path;
+        // Explicit resends must produce a new revision even if the relay already has these bytes.
+        // For a chunked file reannounce the manifest. Its verified slices are already in room state.
+        if(force)values[key]=pending[key]=content;
+        else Put(key,content);
+        lastFile=(force?"Resending ":"Queued ")+path;
     }
     static bool ConsumeChunk(string path,byte[] bytes){
         if(path.StartsWith(ChunkPrefix,StringComparison.Ordinal)){

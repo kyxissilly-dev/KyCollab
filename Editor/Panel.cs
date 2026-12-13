@@ -46,7 +46,7 @@ internal sealed partial class Panel:EditorWindow {
         var badge=GUILayoutUtility.GetRect(15,18,GUILayout.Width(15));
         EditorGUI.DrawRect(new Rect(badge.x,badge.y+4,6,14),mint);
         EditorGUI.DrawRect(new Rect(badge.x+8,badge.y,6,14),mint);
-        GUILayout.Label("KyCollab  0.5.0",Label(15,true));GUILayout.FlexibleSpace();
+        GUILayout.Label("KyCollab  0.5.1",Label(15,true));GUILayout.FlexibleSpace();
         bool online=Account.Signed||Room.ready;
         GUILayout.Label(online?"Signed in · "+(Account.Signed?Account.Name:Room.name):"Signed out",Label(11,true,online&&EditorGUIUtility.isProSkin?mint:muted));
         EditorGUILayout.EndHorizontal();
@@ -102,6 +102,7 @@ internal sealed partial class Panel:EditorWindow {
         GUILayout.Label(Room.code,Label(20,true));
         if(GUILayout.Button("Copy code",GUILayout.Width(94),GUILayout.Height(25)))EditorGUIUtility.systemCopyBuffer=Room.code;
         EditorGUILayout.EndHorizontal();
+        Reviews();
         if(ProjectSync.owner){
             Gap();
             GUILayout.Label(ProjectSync.Busy?(Room.shared?"Updating shared copy":"Uploading project…"):Room.shared?"Project shared":"Scene only · project not shared",Label(13,true,Room.shared&&EditorGUIUtility.isProSkin?mint:muted));
@@ -126,7 +127,7 @@ internal sealed partial class Panel:EditorWindow {
             if(Room.events.Count==0)Hint("Waiting for someone to enter your code.");
             foreach(var line in Room.events)Hint(line);
         }
-        Reviews();Rule();
+        Rule();
         EditorGUILayout.BeginHorizontal();
         if(GUILayout.Button("Undo mine"))Room.UndoMine();
         if(GUILayout.Button("Redo mine"))Room.RedoMine();

@@ -14,7 +14,13 @@ Sharing sends a snapshot of Assets, Packages and ProjectSettings including scrip
 
 Install KyCollab in a blank project using the same Unity version. In **Tools → KyCollab → Join**, sign in, enter the code and optional room password, then press **Join session**. A matching active scene joins directly. KyCollab looks for a previously downloaded copy under Documents/KyCollab by the host account, scene path and scene GUID, even when the code changes. If found, it checks the shared snapshot and downloads only missing or changed blocks. Otherwise it creates a fresh copy. Wait for **Project shared** before joining to pick up saved file changes. Review the files before opening. **Open project and join** launches the fresh copy. Only approve trusted projects. Unity imports packages and can execute scripts and plugins. If sign-in expires, sign in again and enter the code. Verified download blocks in the local KyCollab cache are reused across starter projects. Updates are staged separately. Approve **Update copy and join** to apply the changes. Replaced files go into Library/KyCollabBackups. Unchanged host files retain local edits. A conflict prompts before replacing your local version. New changes to a shared scene are still authoritative when joining live.
 
-## What syncs in 0.5.0
+## Recover a missing script or menu in 0.5.1
+
+Enable **Sync assets with trusted collaborators** in **Tools → KyCollab → Users** on both computers. If an Inspector component or a custom menu is missing, choose **Check shared scripts** on the computer missing files. This checks the room copy again, including previously skipped code. Unchanged local files are ignored.
+
+If files are missing from the room, select the object in the Hierarchy on the computer with the working component. In **Users** choose **Send selected scripts**, check the file list and confirm. The recipient reviews and imports the related scripts together under the session code. Both this button and **Assets → KyCollab → Send selected files and dependencies** can resend identical files. Wait for compilation and reconnection. Check the first red Console error if a menu is still missing. Removing the component is unnecessary.
+
+## What syncs in 0.5.1
 
 Update **both editors** before starting a new room. In **Tools → KyCollab → Users**, turn on **Sync assets with trusted collaborators** on both sides for files and scripts. The window shows the version, pending code reviews, missing component names, queued files and waiting references. Each editor uses its own project folder.
 
