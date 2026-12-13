@@ -35,7 +35,7 @@ internal static partial class Room {
     static partial void Sync();
     static partial void Restore();
     internal static void Leave(string reason="Offline"){
-        ProjectSync.Cancel();ProjectSync.publish=ProjectSync.owner=false;
+        events.Clear();shared=false;ProjectSync.Cancel();ProjectSync.Clear();ProjectSync.publish=ProjectSync.owner=false;
         link?.Close();link=null;ready=false;retry=0;peers.Clear();ResetSync();
         Set("token","");code="";status=reason;SceneView.RepaintAll();EditorApplication.RepaintHierarchyWindow();
     }
@@ -52,9 +52,10 @@ internal static partial class Room {
             case 2:
                 code=r.Str();Set("code",code);Set("token",r.Str());name=r.Str();Set("name",name);
                 status="Synchronizing…";
-                if(r.ReadInt32()==1){ProjectSync.owner=true;Seed();}
+                Welcome(r);
                 break;
-            case 3:Leave(r.Str());break;
+            case 3:var reason=r.Str();if(reason.StartsWith("Sign in again"))Account.Clear();Leave(reason);break;
+            case 15:Activity(r);break;
             case 4:ReadPeer(r);break;
             case 5:peers.Remove(r.Str());EditorApplication.RepaintHierarchyWindow();SceneView.RepaintAll();break;
             case 6:ping=(int)((Now-r.ReadDouble())*1000);lastPong=Now;break;

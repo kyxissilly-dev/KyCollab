@@ -11,6 +11,8 @@ namespace KyCollab {
 [InitializeOnLoad]
 internal static class ProjectSync {
     internal static bool publish,owner;
+    internal static string Home=>Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments),"KyCollab");
+    internal static void Clear(){report=folder=ticket=user=code=scene="";}
     internal static string report="",folder="";
     static string ticket,user,code,scene;
     static CancellationTokenSource stop;
@@ -50,14 +52,22 @@ internal static class ProjectSync {
         string root=Path.GetDirectoryName(Application.dataPath),active=SceneManager.GetActiveScene().path,version=Application.unityVersion;
         if(!active.StartsWith("Assets/")||AssetDatabase.AssetPathToGUID(active)!=Room.ProjectGuid){report="Reopen the original saved host scene before sharing.";return;}
         Run(async(c,show)=>{
-            using(var files=new ProjectFiles(token,c,show))await files.Upload(root,active,version);
+            using(var files=new ProjectFiles(token,c,show))await files.Upload(root,active,version);c.ThrowIfCancellationRequested();Room.shared=true;
         });
     }
-    internal static void Fetch(int mode,string username,string password,string room,string roomPass,string parent){
+    internal static void Fetch(string room,string roomPass){
+        var username=Account.Name;var password=Account.Token;const int mode=3;
+        string parent=Home;
+        string root=Path.GetDirectoryName(Application.dataPath);
+        if((Path.GetFullPath(parent).Replace('\\','/')+"/").StartsWith(Path.GetFullPath(root).Replace('\\','/')+"/",StringComparison.OrdinalIgnoreCase))
+            parent=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"KyCollab","Projects");
+        string localGuid=AssetDatabase.AssetPathToGUID(SceneManager.GetActiveScene().path);
+        Room.status="Offline";Room.warning="";
         if(Busy)return;
         folder="";string roomCode=room.Trim().ToUpperInvariant();
         string cache=Path.Combine(Path.GetDirectoryName(Application.dataPath),"Library","KyCollabCache");
-        string target=Path.Combine(parent,"KyCollab-"+Guid.NewGuid().ToString("N").Substring(0,10));
+        string target=Path.Combine(parent,roomCode+"-"+Guid.NewGuid().ToString("N").Substring(0,6));
+        string join=null;
         Run(async(c,show)=>{
             var auth=new Link(Wire.Pack(w=>{w.Write((byte)1);w.Write(mode);w.Str(username);w.Str(password);w.Str(roomCode);w.Str(roomPass);w.Str("@copy");}));
             string token,guid;
@@ -73,19 +83,20 @@ internal static class ProjectSync {
                     code=r.Str();token=r.Str();user=r.Str();guid=r.Str();
                 }
             }finally{auth.Close();}
+            if(guid==localGuid&&guid!=""){join=token;return;}
             using(var files=new ProjectFiles(token,c,show)){
                 show("Checking the host's project…");
                 await files.Download(target,cache,guid);
-                ticket=await files.Ticket();scene=files.scene;folder=target;
+                ticket=await files.Ticket();scene=files.scene;c.ThrowIfCancellationRequested();folder=target;
             }
-        });
+        },()=>{if(join!=null){report="";Room.ResumeProject(user,join,code);}});
     }
-    static async void Run(Func<CancellationToken,Action<string>,Task> job){
+    static async void Run(Func<CancellationToken,Action<string>,Task> job,Action done=null){
         stop=new CancellationTokenSource();var source=stop;
         report="Connecting…";
-        try{await Task.Run(()=>job(source.Token,message=>report=message));}
+        try{await Task.Run(()=>job(source.Token,message=>report=message));source.Token.ThrowIfCancellationRequested();done?.Invoke();}
         catch(OperationCanceledException){report="Canceled. Verified blocks retained.";}
-        catch(Exception e){report=e.GetBaseException().Message;}
+        catch(Exception e){string reason=e.GetBaseException().Message;if(reason.StartsWith("Sign in again"))Account.Clear();report=reason;}
         finally{stop=null;source.Dispose();}
     }
 }
@@ -95,30 +106,6 @@ internal static partial class Room {
     internal static void ResumeProject(string username,string ticket,string room){
         Set("project",AssetDatabase.AssetPathToGUID(SceneManager.GetActiveScene().path));
         Connect(2,username,ticket,room,"");
-    }
-}
-internal sealed partial class Panel {
-    bool shareProject;
-    void TransferControls(){
-        if(ProjectSync.report!="")EditorGUILayout.HelpBox(ProjectSync.report,MessageType.Info);
-        if(ProjectSync.Busy){
-            if(GUILayout.Button("Cancel transfer"))ProjectSync.Cancel();
-        }else if(ProjectSync.folder!=""&&!Room.Active){
-            EditorGUILayout.SelectableLabel(ProjectSync.folder,GUILayout.Height(20));
-            if(GUILayout.Button("Review downloaded files"))EditorUtility.RevealInFinder(ProjectSync.folder);
-            if(GUILayout.Button("Open project and join",GUILayout.Height(27)))ProjectSync.Open();
-        }
-    }
-    void GetProject(){
-        string parent=EditorUtility.OpenFolderPanel("Choose a parent folder for a new project",Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments),"");
-        if(string.IsNullOrEmpty(parent))return;
-        string root=Path.GetFullPath(Path.GetDirectoryName(Application.dataPath)).Replace('\\','/')+"/";
-        if((Path.GetFullPath(parent).Replace('\\','/')+"/").StartsWith(root,StringComparison.OrdinalIgnoreCase)){
-            ProjectSync.report="Choose a folder outside this Unity project.";return;
-        }
-        EditorPrefs.SetString("KyCollab.username",user);
-        ProjectSync.Fetch(register?1:0,user.Trim(),password,room,lockText,parent);
-        register=false;password=lockText="";
     }
 }
 }

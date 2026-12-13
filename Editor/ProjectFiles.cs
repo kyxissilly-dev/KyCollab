@@ -42,7 +42,7 @@ internal sealed class ProjectFiles:IDisposable {
                 using(var content=new ByteArrayContent(data))
                 using(var res=await client.PostAsync(action,content,cancel)){
                     int code=(int)res.StatusCode;
-                    if(code==404)throw new IOException("Project is not published yet. Wait for the host to finish sharing.");
+                    if(code==404)throw new IOException("The host has no project copy available. Ask them to click Share project, then retry Join.");
                     if(code==403)throw new IOException("Room access expired. Join again.");
                     if(code==507)throw new IOException("Project storage limit reached.");
                     res.EnsureSuccessStatusCode();
@@ -177,19 +177,22 @@ internal sealed class ProjectFiles:IDisposable {
         Check(!Directory.Exists(destination),"Select a new project folder.");
         Directory.CreateDirectory(cache);
         var batch=new List<string>();long size=0;
+        long checkedBytes=0;
         var checkedIds=new HashSet<string>();
-        foreach(var e in entries)foreach(var id in e.chunks){
+        foreach(var e in entries){long remaining=e.length;foreach(var id in e.chunks){
             cancel.ThrowIfCancellationRequested();
+            checkedBytes+=Math.Min(remaining,Block);remaining-=Math.Min(remaining,Block);
             if(!checkedIds.Add(id))continue;
             var path=Path.Combine(cache,id);
             if(File.Exists(path)&&Hash(File.ReadAllBytes(path))==id)continue;
             batch.Add(id);size+=Math.Min(e.length,Block)+4096;
             if(size>=6*1024*1024||batch.Count>=512){
-                progress("Downloading • "+checkedIds.Count+" blocks checked");
+                progress("Downloading  "+Math.Min(99,100*checkedBytes/Math.Max(1,total))+"%  ·  "+total/1048576+" MB total");
                 await Fetch(batch,cache);size=0;
             }
         }
-        await Fetch(batch,cache);
+        }
+        progress("Verifying download…");await Fetch(batch,cache);
         Directory.CreateDirectory(destination);
         var buffer=new byte[65536];int done=0;
         foreach(var e in entries){
