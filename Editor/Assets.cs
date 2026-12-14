@@ -78,11 +78,17 @@ internal static partial class Room {
     static readonly Dictionary<string,double> saved=new Dictionary<string,double>();
     static readonly Dictionary<string,byte[]> suppressed=new Dictionary<string,byte[]>();
     internal static readonly Dictionary<string,byte[]> reviews=new Dictionary<string,byte[]>();
+    static readonly Dictionary<string,byte[]> fileRevisions=new Dictionary<string,byte[]>();
+    static bool StillCurrent(string path,byte[] data){
+        if(!fileRevisions.TryGetValue(path,out var revision)||!values.TryGetValue("a/"+path,out var current)||revision!=current)return false;
+        return current==data||deliveredAssets.TryGetValue(path,out var delivered)&&delivered==current;
+    }
     static readonly Dictionary<string,byte[]> requested=new Dictionary<string,byte[]>();
     static readonly ConcurrentQueue<Action> work=new ConcurrentQueue<Action>();
     static volatile int generation;
     static Task jobs=Task.CompletedTask;
     internal static string lastFile="";
+    static int installing;
     internal static int Queued=>upload.Count+inFlight.Count+saved.Count+requested.Count;
     internal static int PendingRefs=>deferred.Count;
     static void Background(Action job){
@@ -93,8 +99,8 @@ internal static partial class Room {
         },TaskScheduler.Default);
     }
     static partial void ResetAssets(){
-        generation++;resend.Clear();offeredSources.Clear();scriptPaths.Clear();upload.Clear();reviews.Clear();suppressed.Clear();saved.Clear();inFlight.Clear();
-        changedAssets.Clear();requested.Clear();lastFile="";ClearChunks();while(work.TryDequeue(out _)){}
+        generation++;installing=0;resend.Clear();offeredSources.Clear();scriptPaths.Clear();upload.Clear();reviews.Clear();suppressed.Clear();saved.Clear();inFlight.Clear();
+        changedAssets.Clear();requested.Clear();fileRevisions.Clear();lastFile="";ClearChunks();while(work.TryDequeue(out _)){}
     }
     static bool AllowedFile(string path){
         if(!path.StartsWith("Assets/",StringComparison.Ordinal)||path.Length>480||!ProjectFiles.Safe(path)||
@@ -107,13 +113,17 @@ internal static partial class Room {
         return !File.Exists(path+".meta")||(File.GetAttributes(path+".meta")&FileAttributes.ReparsePoint)==0;
     }
     static void SaveUploads(){
-        if(ready&&assets)Set("uploads",string.Join("\n",upload.Concat(inFlight).Concat(saved.Keys).Distinct()));
+        if(ready&&assets){
+            var outstanding=unacked.Keys.Concat(pending.Keys).Where(k=>k.StartsWith("a/Assets/",StringComparison.Ordinal)).Select(k=>k.Substring(2));
+            Set("uploads",string.Join("\n",upload.Concat(inFlight).Concat(saved.Keys).Concat(outstanding).Concat(slicing).Distinct()));
+        }
     }
     static void RestoreUploads(){
         if(assets)foreach(string path in Get("uploads").Split('\n'))if(path.Length>0)upload.Add(path);
         Set("uploads","");
     }
     internal static void Imported(string path){
+        if(InPlay)return;
         if(codeFiles.Contains(Path.GetExtension(path)))scriptPaths.Clear();
         if(!assets||!path.StartsWith("Assets/",StringComparison.Ordinal)||!extensions.Contains(Path.GetExtension(path)))return;
         if(ready){
@@ -125,6 +135,7 @@ internal static partial class Room {
         }
     }
     internal static void Saved(string path){
+        if(InPlay)return;
         if(!ready||!assets||!path.StartsWith("Assets/",StringComparison.Ordinal)||!extensions.Contains(Path.GetExtension(path)))return;
         if(path.EndsWith(".unity",StringComparison.OrdinalIgnoreCase)){
             if(!values.ContainsKey("s/"+AssetDatabase.AssetPathToGUID(path)))saved[path]=Now+.6;
@@ -205,11 +216,13 @@ internal static partial class Room {
         SendAgain(files);
     }
     static partial void AssetTick(){
-        for(int i=0;i<6&&work.TryDequeue(out var task);i++)task();
+        double until=Now+.003;
+        for(int i=0;i<6&&Now<until&&work.TryDequeue(out var task);i++)task();
         if(!assets)return;
         SaveEdited();
         foreach(var pair in saved.Where(x=>Now>=x.Value).ToArray()){upload.Add(pair.Key);saved.Remove(pair.Key);}
-        foreach(string item in upload.Take(4).ToArray()){
+        if(link.Congested||slicing.Count>=2||inFlight.Count>=4)return;
+        foreach(string item in upload.Where(path=>!inFlight.Contains(path)).Take(4-inFlight.Count).ToArray()){
             string path=item;
             if(inFlight.Contains(path))continue;
             upload.Remove(path);inFlight.Add(path);bool force=resend.Remove(path);int g=generation;
@@ -222,7 +235,7 @@ internal static partial class Room {
                     work.Enqueue(()=>{
                         if(g!=generation)return;
                         if(suppressed.TryGetValue(path,out var cached)){
-                            suppressed.Remove(path);if(!force&&cached.SequenceEqual(bytes))return;
+                            suppressed.Remove(path);if(!force&&EqualBytes(cached,bytes))return;
                         }
                         PublishAsset(path,bytes,force);
                     });
@@ -249,15 +262,18 @@ internal static partial class Room {
     static void ReceiveFile(string path,byte[] bytes){
         if(!assets||bytes.Length>FileLimit||!AllowedFile(path))return;
         int g=generation;
+        if(!values.TryGetValue("a/"+path,out var revision))return;
+        fileRevisions[path]=revision;
         reviews.Remove(path);requested[path]=bytes;
         Background(()=>{
+            try{
             using(var r=Wire.Read(bytes)){
                 var file=r.Blob();var meta=r.Blob();var guid=GuidOf(meta);
-                bool same=File.Exists(path)&&File.Exists(path+".meta")&&File.ReadAllBytes(path).SequenceEqual(file)&&File.ReadAllBytes(path+".meta").SequenceEqual(meta);
+                bool same=File.Exists(path)&&File.Exists(path+".meta")&&EqualBytes(File.ReadAllBytes(path),file)&&EqualBytes(File.ReadAllBytes(path+".meta"),meta);
                 work.Enqueue(()=>{
                     if(g!=generation||!requested.TryGetValue(path,out var latest)||latest!=bytes)return;
                     requested.Remove(path);
-                    if(same)return;
+                    if(same||!StillCurrent(path,bytes))return;
                     string existing=AssetDatabase.GUIDToAssetPath(guid);
                     if(!string.IsNullOrEmpty(existing)&&existing!=path){
                         warning="Asset moved. Match this path first: "+existing+" → "+path;return;
@@ -265,6 +281,10 @@ internal static partial class Room {
                     if(RequiresReview(path)){reviews[path]=bytes;return;}
                     Install(new Dictionary<string,byte[]>{{path,bytes}});
                 });
+            }
+            }catch{
+                work.Enqueue(()=>{if(g==generation&&requested.TryGetValue(path,out var item)&&item==bytes)requested.Remove(path);});
+                throw;
             }
         });
     }
@@ -277,8 +297,11 @@ internal static partial class Room {
     }
     static void Install(Dictionary<string,byte[]> files){
         int g=generation;
+        var expected=files.Keys.ToDictionary(p=>p,p=>fileRevisions.TryGetValue(p,out var revision)?revision:null);
+        installing++;
         string backup="Library/KyCollabBackups/"+Guid.NewGuid().ToString("N")+"/";
         Background(()=>{
+            try{
             foreach(var item in files){
                 if(g!=generation||!AllowedFile(item.Key))return;
                 using(var r=Wire.Read(item.Value)){
@@ -297,7 +320,7 @@ internal static partial class Room {
                 try{
                     foreach(var item in files){
                         string path=item.Key;
-                        if(!AllowedFile(path)||requested.ContainsKey(path))continue;
+                        if(!AllowedFile(path)||requested.ContainsKey(path)||!StillCurrent(path,item.Value)||fileRevisions[path]!=expected[path])continue;
                         if(RequiresReview(path)&&(!reviews.TryGetValue(path,out var current)||current!=item.Value))continue;
                         if(path.EndsWith(".unity",StringComparison.OrdinalIgnoreCase)&&SceneManager.GetSceneByPath(path).isLoaded){
                             warning="Close the scene before importing a saved copy • "+path;continue;
@@ -306,11 +329,21 @@ internal static partial class Room {
                             warning="Different local GUID • "+path;continue;
                         }
                         Directory.CreateDirectory(Path.GetDirectoryName(path));
-                        foreach(string ext in new[]{".meta",""}){
-                            string dest=path+ext,tmp=backup+dest+".incoming";
-                            if(File.Exists(dest))File.Replace(tmp,dest,backup+dest);
-                            else File.Move(tmp,dest);
-                        }
+                        // If the asset is locked, restore its original sidecar as well.
+                        string side=path+".meta";
+                        bool existed=File.Exists(side);
+                        try{
+                            if(existed)File.Replace(backup+side+".incoming",side,backup+side);
+                            else File.Move(backup+side+".incoming",side);
+                            try{
+                                if(File.Exists(path))File.Replace(backup+path+".incoming",path,backup+path);
+                                else File.Move(backup+path+".incoming",path);
+                            }catch{
+                                if(existed)File.Replace(backup+side,side,null);
+                                else File.Move(side,backup+side+".incoming");
+                                throw;
+                            }
+                        }catch(IOException ex){warning="Could not update "+path+" • "+ex.Message;continue;}
                         reviews.Remove(path);suppressed[path]=item.Value;
                         AssetDatabase.ImportAsset(path);
                         imports.Add(path);lastFile="Received "+path;
@@ -324,6 +357,7 @@ internal static partial class Room {
                     if(path.EndsWith(".prefab",StringComparison.OrdinalIgnoreCase))structure=rescan=true;
                 }
             });
+            }finally{work.Enqueue(()=>{if(g==generation)installing--;});}
         });
     }
 }

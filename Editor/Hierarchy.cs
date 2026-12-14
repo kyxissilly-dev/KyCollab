@@ -10,13 +10,16 @@ internal static partial class Room {
     static readonly Dictionary<string,byte[]> waitingHierarchy=new Dictionary<string,byte[]>();
     static readonly HashSet<string> createdHierarchy=new HashSet<string>();
     internal static int PendingHierarchy=>waitingHierarchy.Count;
+    static readonly HashSet<string> retryingCreation=new HashSet<string>();
+    static int retryOffset;
     static double nextHierarchy;
-    static void ClearHierarchy(){waitingHierarchy.Clear();createdHierarchy.Clear();nextHierarchy=0;}
+    static void ClearHierarchy(){waitingHierarchy.Clear();retryingCreation.Clear();createdHierarchy.Clear();nextHierarchy=0;}
     static void WaitHierarchy(string key,byte[] bytes){
+        if(key.StartsWith("g/",StringComparison.Ordinal))retryingCreation.Add(key);
         if(waitingHierarchy.Count<32768||waitingHierarchy.ContainsKey(key))waitingHierarchy[key]=bytes;
         else warning="Too many pending hierarchy changes. Refresh the project copy.";
     }
-    static void HierarchyReady(string key){waitingHierarchy.Remove(key);}
+    static void HierarchyReady(string key){waitingHierarchy.Remove(key);retryingCreation.Remove(key);}
     static void QueueRecorded(string key,byte[] bytes){
         // A local edit awaiting acknowledgement must keep its value.
         if(!pending.ContainsKey(key)&&!incoming.ContainsKey(key))incoming[key]=bytes;
@@ -24,7 +27,11 @@ internal static partial class Room {
     static void RetryHierarchy(){
         if(Now<nextHierarchy||waitingHierarchy.Count==0)return;
         nextHierarchy=Now+.5;
-        foreach(var item in waitingHierarchy.Take(512).ToArray()){
+        // Rotate the retry window so missing assets cannot starve the rest.
+        if(retryOffset>=waitingHierarchy.Count)retryOffset=0;
+        var chunk=waitingHierarchy.Skip(retryOffset).Take(512).ToArray();
+        retryOffset+=chunk.Length;
+        foreach(var item in chunk){
             waitingHierarchy.Remove(item.Key);
             if(values.TryGetValue(item.Key,out var latest)&&ReferenceEquals(latest,item.Value))QueueRecorded(item.Key,latest);
         }

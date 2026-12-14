@@ -98,6 +98,7 @@ internal sealed partial class Panel:EditorWindow {
     void Live(){
         if(!Room.ready){GUILayout.Label(Room.status,Label(14,true));if(GUILayout.Button("Cancel"))Room.Leave();return;}
         Hint((ProjectSync.owner?"HOSTING":"CONNECTED")+"     "+Room.ping+" ms");
+        if(Room.Progress!="")Hint(Room.Progress);
         EditorGUILayout.BeginHorizontal();
         GUILayout.Label(Room.code,Label(20,true));
         if(GUILayout.Button("Copy code",GUILayout.Width(94),GUILayout.Height(25)))EditorGUIUtility.systemCopyBuffer=Room.code;
@@ -139,6 +140,13 @@ internal sealed partial class Panel:EditorWindow {
         if(ProjectSync.Busy&&GUILayout.Button("Cancel transfer"))ProjectSync.Cancel();
     }
     void OnGUI(){
+        if(Room.InPlay){
+            EditorGUILayout.Space(12);
+            GUILayout.Label("KyCollab   /   Play Mode",Label(15,true));
+            EditorGUILayout.HelpBox(Room.Active?"Scene and asset sync paused. Your teammates can keep editing. Stop Play Mode to reconnect and catch up.":"Stop Play Mode to start or join a session.",MessageType.Info);
+            if(Room.Active&&GUILayout.Button("Leave session"))Room.Leave();
+            return;
+        }
         panelScroll=EditorGUILayout.BeginScrollView(panelScroll);
         EditorGUILayout.BeginVertical(new GUIStyle{padding=new RectOffset(16,16,15,14)});
         Banner();

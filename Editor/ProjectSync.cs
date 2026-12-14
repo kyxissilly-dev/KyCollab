@@ -89,7 +89,7 @@ internal static class ProjectSync {
             string token,guid;bool shared=true;publisher="";
             try{
                 byte[] data;var end=DateTime.UtcNow.AddSeconds(30);
-                while(!auth.input.TryDequeue(out data)){
+                while(!auth.TryRead(out data)){
                     if(auth.error!=null||DateTime.UtcNow>end)throw new IOException(auth.error??"Sign-in timeout");
                     await Task.Delay(40,c);
                 }

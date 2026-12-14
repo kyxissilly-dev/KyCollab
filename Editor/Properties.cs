@@ -32,6 +32,10 @@ internal static partial class Room {
         if(undo.Count>0&&undo.Peek().key==key&&Now-undo.Peek().time<.45&&undo.Peek().current.SequenceEqual(previous)){
             var item=undo.Peek();item.current=after;item.seq=revision;item.time=Now;
         }else undo.Push(new Change{key=key,old=previous,current=after,seq=revision,time=Now});
+        if(undo.Count>2048){
+            var recent=undo.Take(1536).ToArray();undo.Clear();
+            for(int i=recent.Length-1;i>=0;i--)undo.Push(recent[i]);
+        }
         redo.Clear();
     }
     [MenuItem("Tools/KyCollab/Undo my edit")]internal static void UndoMine()=>History(true);
@@ -39,26 +43,32 @@ internal static partial class Room {
     static void History(bool back){
         var stack=back?undo:redo;
         if(!ready||waiting!=null||stack.Count==0){warning="No acknowledged edit available.";return;}
+        var candidate=stack.Peek();
+        if(unacked.ContainsKey(candidate.key)||pending.ContainsKey(candidate.key)||BusyApplying){
+            warning="Waiting for edits to finish syncing. Try again shortly.";return;
+        }
         var item=stack.Pop();
         if(!revisions.TryGetValue(item.key,out uint current)||current!=item.seq){warning="Skipped a superseded edit.";return;}
         reversing=back;waiting=item;
         link.Send(Wire.Pack(w=>{w.Write((byte)7);w.Str(item.key);w.Blob(back?item.old:item.current);w.Write(item.seq);w.Write(1);}));
     }
     static partial void Components(GameObject go,string id,HashSet<string> seen){
-        var counts=new Dictionary<Type,int>();
-        foreach(var c in go.GetComponents<Component>()){
+        go.GetComponents(scanComponents);
+        Dictionary<Type,int> counts=null;
+        foreach(var c in scanComponents){
             if(!c||(c.hideFlags&HideFlags.DontSaveInEditor)!=0)continue;
             if(c is Transform){if(c is RectTransform)Changed(c);continue;}
+            if(counts==null)counts=new Dictionary<Type,int>();
             var type=c.GetType();counts.TryGetValue(type,out int n);counts[type]=n+1;
             var key="c/"+Identity.Id(c);
             seen.Add(key);
             Put(key,Wire.Pack(w=>{w.Str(id);w.Str(type.AssemblyQualifiedName);w.Write(n);w.Str(SourcePath(c));}));
             if(!visible.Contains(key)&&ready&&!initial&&assets&&c is MonoBehaviour behaviour)OfferSource(behaviour);
-            if(!visible.Contains(key)||rescan)Changed(c);
+            if(!visible.Contains(key)||fullScan)Changed(c);
         }
     }
     static bool rescan;
-    static partial void More(){WatchGeometry();rescan=false;}
+    static partial void More(){WatchGeometry();}
     static bool Allowed(string path){
         int dot=path.IndexOf('.');
         return !skip.Contains(dot<0?path:path.Substring(0,dot))&&path.Length<3000;
@@ -125,6 +135,11 @@ internal static partial class Room {
                     if(newNode!=null&&!path.StartsWith(newNode,StringComparison.Ordinal))newNode=null;
                     if(type==SerializedPropertyType.ManagedReference&&newNode==null&&values.TryGetValue(field,out var oldType)&&!oldType.SequenceEqual(bytes))
                         newNode=path+".";
+                    // Shrinking an array leaves old child keys at the relay. Regrowing
+                    // must resend matching values, since Unity duplicates the last row.
+                    if(type==SerializedPropertyType.ArraySize&&newNode==null&&path.EndsWith(".Array.size",StringComparison.Ordinal)
+                        &&values.TryGetValue(field,out var previousSize)&&previousSize.Length==8&&p.intValue>BitConverter.ToInt32(previousSize,4))
+                        newNode=path.Substring(0,path.Length-4)+"data[";
                     // Changing a polymorphic type resets its child fields even when some values match.
                     if(newNode!=null&&path.StartsWith(newNode,StringComparison.Ordinal))values.Remove(field);
                     if(bytes.Length>4&&bytes.Length<1024*1024)Put(field,bytes);
@@ -156,9 +171,9 @@ internal static partial class Room {
                     if(type==null||!typeof(Component).IsAssignableFrom(type)||type.IsAbstract||typeof(Transform).IsAssignableFrom(type)){RequestSource(id);missing[id]=typeName.Split(',')[0]+(script==""?"":" • "+script);return;}
                     if(!c||c.gameObject!=go||c.GetType()!=type){
                         var matches=go.GetComponents(type).Where(x=>x&&x.GetType()==type).ToArray();
-                        c=n>=0&&n<matches.Length?matches[n]:go.AddComponent(type);
+                        c=n>=0&&n<matches.Length&&!Identity.BoundElsewhere(matches[n],id)?matches[n]:go.AddComponent(type);
                     }
-                    if(c){Identity.Bind(id,c);visible.Add("c/"+id);}
+                    if(c){Identity.Bind(id,c);visible.Add("c/"+id);if(scan!=null)structure=true;}
                     else missing[id]=type.Name+" • Unity could not attach this component";
                 }
                 return;

@@ -23,7 +23,10 @@ internal static partial class Room {
     static bool Builder(Component c)=>builderType!=null&&c.GetType()==builderType;
     static bool Generated(Component c,string path)=>path=="m_Mesh"&&(c is MeshFilter||c is MeshCollider)&&builderType!=null&&c.GetComponent(builderType);
     static int Version(Component c)=>Convert.ToInt32(versionField?.GetValue(c)??0);
+    static double nextGeometry;
     static void WatchGeometry(){
+        if(Now<nextGeometry)return;
+        nextGeometry=Now+.12;
         if(meshVersions.Count==0)return;
         var changed=new List<Component>();
         foreach(var item in meshVersions)
@@ -39,7 +42,7 @@ internal static partial class Room {
     }
     static void CaptureBuilder(Component c){
         int stamp=Version(c);
-        if(!rescan&&versionField!=null&&meshVersions.TryGetValue(c,out int previous)&&previous==stamp)return;
+        if(!rescan&&!fullScan&&versionField!=null&&meshVersions.TryGetValue(c,out int previous)&&previous==stamp)return;
         using(var so=new SerializedObject(c)){
             if(so.FindProperty("m_Positions")?.arraySize<3||so.FindProperty("m_Faces")?.arraySize<1)return;
             var data=Wire.Pack(w=>{

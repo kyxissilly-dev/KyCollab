@@ -13,6 +13,7 @@ internal static partial class Room {
     static readonly Dictionary<string,string> chunkPaths=new Dictionary<string,string>();
     static readonly Dictionary<string,byte[]> assembling=new Dictionary<string,byte[]>(), deliveredAssets=new Dictionary<string,byte[]>();
     static readonly Dictionary<string,int> outboundAssets=new Dictionary<string,int>();
+    static readonly HashSet<string> slicing=new HashSet<string>();
     static int assetTicket;
     static string AssetHash(byte[] bytes){using(var sha=SHA256.Create())return Hex(sha.ComputeHash(bytes));}
     static string Hex(byte[] bytes)=>BitConverter.ToString(bytes).Replace("-","").ToLowerInvariant();
@@ -24,13 +25,14 @@ internal static partial class Room {
         return true;
     }
     static void ClearChunks(){
-        assetTicket++;chunkPaths.Clear();assembling.Clear();deliveredAssets.Clear();outboundAssets.Clear();
+        assetTicket++;slicing.Clear();chunkPaths.Clear();assembling.Clear();deliveredAssets.Clear();outboundAssets.Clear();
     }
     static void PublishAsset(string path,byte[] bytes,bool force=false){
         if(!AllowedFile(path))return;
         if(bytes.Length>AssetMaximum){warning="Asset exceeds the 48 MiB live limit. Refresh the shared project: "+path;return;}
         int ticket=++assetTicket,g=generation;outboundAssets[path]=ticket;
-        if(bytes.Length<=AssetInline){CommitAsset(path,bytes,null,force);return;}
+        if(bytes.Length<=AssetInline){slicing.Remove(path);CommitAsset(path,bytes,null,force);return;}
+        slicing.Add(path);
         Background(()=>{
             byte[] digest;
             using(var sha=SHA256.Create())digest=sha.ComputeHash(bytes);
@@ -46,7 +48,7 @@ internal static partial class Room {
             var manifest=Wire.Pack(w=>{w.Write(ManifestMagic);w.Write(digest);w.Write(bytes.Length);w.Write(count);});
             work.Enqueue(()=>{
                 if(g!=generation||!outboundAssets.TryGetValue(path,out int latest)||latest!=ticket)return;
-                CommitAsset(path,manifest,slices,force);
+                slicing.Remove(path);CommitAsset(path,manifest,slices,force);
             });
         });
     }

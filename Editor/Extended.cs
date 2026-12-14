@@ -111,7 +111,7 @@ internal static partial class Room {
         }
     }
     static void BakeFinished(){
-        if(!ready)return;
+        if(!ready||InPlay)return;
         nextEnvironment=0;structure=rescan=true;
         if(!assets)return;
         var data=Lightmapping.lightingDataAsset;
@@ -127,4 +127,3 @@ internal static partial class Room {
     }
 }
 }
-

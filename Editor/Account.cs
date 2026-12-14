@@ -36,7 +36,7 @@ internal static class Account {
     }
     static void Tick(){
         if(request==null)return;
-        if(!request.input.TryDequeue(out var bytes)){
+        if(!request.TryRead(out var bytes)){
             if(request.error==null&&EditorApplication.timeSinceStartup<deadline)return;
             Error=request.error??"Sign-in timed out. Try again.";
         }else using(var r=Wire.Read(bytes)){

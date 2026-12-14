@@ -30,10 +30,20 @@ internal sealed class Link {
     readonly CancellationTokenSource cancel=new CancellationTokenSource();
     readonly ConcurrentQueue<byte[]> output=new ConcurrentQueue<byte[]>();
     readonly SemaphoreSlim signal=new SemaphoreSlim(0);
-    internal readonly ConcurrentQueue<byte[]> input=new ConcurrentQueue<byte[]>();
+    readonly ConcurrentQueue<byte[]> input=new ConcurrentQueue<byte[]>();
     internal volatile string error;
-    internal void Send(byte[] b){output.Enqueue(b);signal.Release();}
-    internal void Close(){cancel.Cancel();socket.Abort();}
+    int queuedIn,queuedOut;
+    internal bool Congested=>Volatile.Read(ref queuedOut)>=4*1024*1024;
+    internal bool Buffered=>!input.IsEmpty;
+    internal bool TryRead(out byte[] b){
+        if(!input.TryDequeue(out b))return false;
+        Interlocked.Add(ref queuedIn,-b.Length-64);return true;
+    }
+    internal void Send(byte[] b){
+        if(cancel.IsCancellationRequested)return;
+        Interlocked.Add(ref queuedOut,b.Length+64);output.Enqueue(b);signal.Release();
+    }
+    internal void Close(){cancel.Cancel();try{socket.Abort();}catch(ObjectDisposedException){}}
     internal Link(byte[] hello) {
         Send(hello);
         Task.Run(async()=>{
@@ -50,7 +60,9 @@ internal sealed class Link {
     async Task Sender(){
         while(true){
             await signal.WaitAsync(cancel.Token);
-            if(output.TryDequeue(out byte[] b))await socket.SendAsync(new ArraySegment<byte>(b),WebSocketMessageType.Binary,true,cancel.Token);
+            if(!output.TryDequeue(out byte[] b))continue;
+            await socket.SendAsync(new ArraySegment<byte>(b),WebSocketMessageType.Binary,true,cancel.Token);
+            Interlocked.Add(ref queuedOut,-b.Length-64);
         }
     }
     async Task Receiver(){
@@ -63,6 +75,9 @@ internal sealed class Link {
                 m.Write(buf,0,result.Count);
                 if(m.Length>12*1024*1024)throw new InvalidDataException();
             }while(!result.EndOfMessage);
+            // Slow consumers (compilation, play mode) apply backpressure to the socket.
+            while(Volatile.Read(ref queuedIn)>=16*1024*1024)await Task.Delay(10,cancel.Token);
+            Interlocked.Add(ref queuedIn,(int)m.Length+64);
             input.Enqueue(m.ToArray());
         }
     }

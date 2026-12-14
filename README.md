@@ -4,6 +4,14 @@ Install Git, then open **Window → Package Manager → + → Add package from g
 
     https://github.com/kyxissilly-dev/KyCollab.git
 
+## Play Mode in 0.6.0
+
+Install the same revision on both editors. Press Play normally. KyCollab first checks the scene and waits for the relay to acknowledge outstanding edits. If a transfer is still busy after 15 seconds, finish syncing and press Play again. An editor still joining the room must finish joining first.
+
+During Play, KyCollab disconnects that editor from the room. Other editors stay live. Runtime spawns, moves and deletes stay local. Stop Play to reconnect automatically and apply the latest room state. Wait for **Connected** before editing. The relay keeps an empty room for 30 minutes, so keep an editor connected during longer tests. The KyCollab undo history resets on reconnect. Play isolation does not roll back disk writes by game code or third-party plugins.
+
+Scene scans and snapshot processing run in short passes. The KyCollab window shows pending changes. A single Unity asset import, large serialized component or prefab instantiation can still take longer than the time budget.
+
 ## Host
 
 Save your scene. Open **Tools → KyCollab → Host**. Sign in or create an account first. The top line shows your username. Choose a room password. Check **Share project when the room opens**, then **Start session**. Wait for **Project shared** before sending the code. **Scene only** means there is no downloadable project yet. Use **Share project** to publish it. Connection activity shows recent authenticated requests, downloads, joins and departures. Your project goes to the KyCollab relay at kycollab.kyxissilly.dev. Only the plugin is published on GitHub.
@@ -14,13 +22,13 @@ Sharing sends a snapshot of Assets, Packages and ProjectSettings including scrip
 
 Install KyCollab in a blank project using the same Unity version. In **Tools → KyCollab → Join**, sign in, enter the code and optional room password, then press **Join session**. A matching active scene joins directly. KyCollab looks for a previously downloaded copy under Documents/KyCollab by the host account, scene path and scene GUID, even when the code changes. If found, it checks the shared snapshot and downloads only missing or changed blocks. Otherwise it creates a fresh copy. Wait for **Project shared** before joining to pick up saved file changes. Review the files before opening. **Open project and join** launches the fresh copy. Only approve trusted projects. Unity imports packages and can execute scripts and plugins. If sign-in expires, sign in again and enter the code. Verified download blocks in the local KyCollab cache are reused across starter projects. Updates are staged separately. Approve **Update copy and join** to apply the changes. Replaced files go into Library/KyCollabBackups. Unchanged host files retain local edits. A conflict prompts before replacing your local version. New changes to a shared scene are still authoritative when joining live.
 
-## Recover a missing script or menu in 0.5.1
+## Recover a missing script or menu
 
 Enable **Sync assets with trusted collaborators** in **Tools → KyCollab → Users** on both computers. If an Inspector component or a custom menu is missing, choose **Check shared scripts** on the computer missing files. This checks the room copy again, including previously skipped code. Unchanged local files are ignored.
 
 If files are missing from the room, select the object in the Hierarchy on the computer with the working component. In **Users** choose **Send selected scripts**, check the file list and confirm. The recipient reviews and imports the related scripts together under the session code. Both this button and **Assets → KyCollab → Send selected files and dependencies** can resend identical files. Wait for compilation and reconnection. Check the first red Console error if a menu is still missing. Removing the component is unnecessary.
 
-## What syncs in 0.5.1
+## What syncs
 
 Update **both editors** before starting a new room. In **Tools → KyCollab → Users**, turn on **Sync assets with trusted collaborators** on both sides for files and scripts. The window shows the version, pending code reviews, missing component names, queued files and waiting references. Each editor uses its own project folder.
 
@@ -52,4 +60,4 @@ Editor-only plugin. Nonserialized state, runtime-only changes, generated meshes 
 
 ### Tested in Unity 2022.3.62f3
 
-Two local editors with separate projects verified late join, nested list and managed-type edits, gradients, references, fog, ambient intensity, undo and redo, reconnect, PNG and JSON imports, a previously absent prefab and additive scene, and deletion. Another pair started without a component script or its helper on the guest. Automatic discovery, batch approval, a real domain reload, field recovery and a SHA-256 checked 9 MiB asset passed. Full VR builds and matching baked lighting across machines were not tested.
+Play tests cover both host and guest, default reloads, disabled domain reload, disabled scene and domain reload together, same-frame edits before Play, and peer edits while playing. Two local editors with separate projects verified late join, nested list and managed-type edits, gradients, references, fog, ambient intensity, undo and redo, reconnect, PNG and JSON imports, a previously absent prefab and additive scene, and deletion. Another pair started without a component script or its helper on the guest. Automatic discovery, batch approval, a real domain reload, field recovery and a SHA-256 checked 9 MiB asset passed. Full VR builds and matching baked lighting across machines were not tested.
