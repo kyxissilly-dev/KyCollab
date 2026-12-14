@@ -40,7 +40,7 @@ internal static partial class Room {
             if(!item.Key.StartsWith("p/")&&!item.Key.StartsWith("c/")&&!item.Key.StartsWith("f/"))continue;
             int slash=item.Key.IndexOf('/',2);
             string id=slash<0?item.Key.Substring(2):item.Key.Substring(2,slash-2);
-            if(missing.ContainsKey(id))QueueRecorded(item.Key,item.Value);
+            if(missing.ContainsKey(id)&&InLocalScene(item.Key))QueueRecorded(item.Key,item.Value);
         }
         retryRefs=0;
     }
@@ -81,7 +81,7 @@ internal static partial class Room {
     static bool EnvironmentField(string path)=>path.StartsWith("m_",StringComparison.Ordinal)&&path.IndexOf('.')<0&&!skip.Contains(path);
     static void CaptureEnvironment(){
         var scene=SceneManager.GetActiveScene();
-        if(!scene.isLoaded||EditorSceneManager.IsPreviewScene(scene)||string.IsNullOrEmpty(scene.path)||Lightmapping.isRunning)return;
+        if(!scene.isLoaded||EditorSceneManager.IsPreviewScene(scene)||string.IsNullOrEmpty(scene.path)||!LocalScene(scene.path)||Lightmapping.isRunning)return;
         string guid=AssetDatabase.AssetPathToGUID(scene.path);
         if(guid.Length!=32)return;
         if(deferred.Keys.Any(k=>k.StartsWith("!env"+guid+"/",StringComparison.Ordinal)||k.StartsWith("!bake"+guid+"/",StringComparison.Ordinal)))return;

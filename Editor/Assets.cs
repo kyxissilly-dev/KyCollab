@@ -29,12 +29,49 @@ internal static partial class Room {
         set{
             if(value==assets)return;
             SessionState.SetBool("KyCollab.assets",value);
-            if(!value){Set("uploads","");ResetAssets();return;}
+            if(!value){AutoImport=false;Set("uploads","");ResetAssets();return;}
             if(!ready)return;
             foreach(var id in missing.Keys)RequestSource(id);
             foreach(var item in values.Where(x=>x.Key.StartsWith("a/",StringComparison.Ordinal)).ToArray())
                 ApplyAsset(item.Key.Substring(2),item.Value);
         }
+    }
+    // This choice belongs to one live room on this editor. SessionState persists
+    // through script compilation and Play, but never grants a future room trust.
+    static string ImportScope=>code+"|"+ProjectGuid+"|"+name;
+    static int trustRevision;
+    static double importAfter;
+    static readonly HashSet<string> autoQueue=new HashSet<string>();
+    internal static bool AutoImport {
+        get=>assets&&ready&&!InPlay&&code!=""&&Get("importScope")==ImportScope;
+        set{
+            trustRevision++;
+            autoQueue.Clear();
+            Set("importScope",value&&ready&&assets&&!InPlay&&code!=""?ImportScope:"");
+            if(!AutoImport)return;
+            autoQueue.UnionWith(reviews.Keys);
+            importAfter=Now+.65;
+        }
+    }
+    internal static int AutoPending=>autoQueue.Count;
+    static bool OpenSceneFile(string path)=>path.EndsWith(".unity",StringComparison.OrdinalIgnoreCase)&&SceneManager.GetSceneByPath(path).isLoaded;
+    static void AutoImportTick(){
+        if(autoQueue.Count==0||!AutoImport||installing!=0||Now<importAfter||
+            EditorApplication.isCompiling||EditorApplication.isUpdating||BusyApplying)return;
+        // Coalesce script, assembly and helper arrivals into one AssetDatabase refresh.
+        if(requested.Keys.Any(RequiresReview)||assembling.Keys.Any(RequiresReview))return;
+        var batch=new Dictionary<string,byte[]>();
+        foreach(string path in autoQueue){
+            if(!reviews.TryGetValue(path,out var content)||!StillCurrent(path,content))continue;
+            if(OpenSceneFile(path)){
+                reviews.Remove(path);lastFile="Live scene kept open: "+path;continue;
+            }
+            batch[path]=content;
+        }
+        autoQueue.Clear();
+        if(batch.Count==0)return;
+        lastFile="Auto-importing "+batch.Count+" file(s)";
+        Install(batch,true);
     }
     internal static bool autoSave {
         get=>SessionState.GetBool("KyCollab.saveAssets",false);
@@ -89,6 +126,7 @@ internal static partial class Room {
     static Task jobs=Task.CompletedTask;
     internal static string lastFile="";
     static int installing;
+    internal static bool Installing=>installing!=0;
     internal static int Queued=>upload.Count+inFlight.Count+saved.Count+requested.Count;
     internal static int PendingRefs=>deferred.Count;
     static void Background(Action job){
@@ -99,7 +137,7 @@ internal static partial class Room {
         },TaskScheduler.Default);
     }
     static partial void ResetAssets(){
-        generation++;installing=0;resend.Clear();offeredSources.Clear();scriptPaths.Clear();upload.Clear();reviews.Clear();suppressed.Clear();saved.Clear();inFlight.Clear();
+        generation++;autoQueue.Clear();installing=0;resend.Clear();offeredSources.Clear();scriptPaths.Clear();upload.Clear();reviews.Clear();suppressed.Clear();saved.Clear();inFlight.Clear();
         changedAssets.Clear();requested.Clear();fileRevisions.Clear();lastFile="";ClearChunks();while(work.TryDequeue(out _)){}
     }
     static bool AllowedFile(string path){
@@ -175,7 +213,7 @@ internal static partial class Room {
     internal static void SendObjectScripts(){
         var paths=ScriptsFor(Selection.activeGameObject);
         if(paths.Length==0){warning="Select a scene object with project scripts, or send a folder from the Project window.";return;}
-        if(EditorUtility.DisplayDialog("Send scripts for selection?",string.Join("\n",paths)+"\nEveryone in the room can review these files.","Send","Cancel"))
+        if(EditorUtility.DisplayDialog("Send scripts for selection?",string.Join("\n",paths)+"\nEditors with auto-import enabled will load this code.","Send","Cancel"))
             SendAgain(paths);
     }
     internal static void SendAgain(IEnumerable<string> paths){
@@ -212,13 +250,14 @@ internal static partial class Room {
         files.UnionWith(AssetDatabase.GetDependencies(files.ToArray(),true));
         files.RemoveWhere(p=>!AllowedFile(p)||!File.Exists(p));
         if(files.Count==0){warning="Select supported files under Assets.";return;}
-        if(!EditorUtility.DisplayDialog("Send saved assets?",files.Count+" files with dependencies. Check for private data. Code and scenes need approval.","Send","Cancel"))return;
+        if(!EditorUtility.DisplayDialog("Send saved assets?",files.Count+" files with dependencies. Check for private data. Trusted rooms may import code and scenes automatically.","Send","Cancel"))return;
         SendAgain(files);
     }
     static partial void AssetTick(){
         double until=Now+.003;
         for(int i=0;i<6&&Now<until&&work.TryDequeue(out var task);i++)task();
         if(!assets)return;
+        AutoImportTick();
         SaveEdited();
         foreach(var pair in saved.Where(x=>Now>=x.Value).ToArray()){upload.Add(pair.Key);saved.Remove(pair.Key);}
         if(link.Congested||slicing.Count>=2||inFlight.Count>=4)return;
@@ -264,7 +303,7 @@ internal static partial class Room {
         int g=generation;
         if(!values.TryGetValue("a/"+path,out var revision))return;
         fileRevisions[path]=revision;
-        reviews.Remove(path);requested[path]=bytes;
+        autoQueue.Remove(path);reviews.Remove(path);requested[path]=bytes;
         Background(()=>{
             try{
             using(var r=Wire.Read(bytes)){
@@ -278,7 +317,11 @@ internal static partial class Room {
                     if(!string.IsNullOrEmpty(existing)&&existing!=path){
                         warning="Asset moved. Match this path first: "+existing+" → "+path;return;
                     }
-                    if(RequiresReview(path)){reviews[path]=bytes;return;}
+                    if(RequiresReview(path)){
+                        reviews[path]=bytes;
+                        if(AutoImport){autoQueue.Add(path);importAfter=Now+.65;}
+                        return;
+                    }
                     Install(new Dictionary<string,byte[]>{{path,bytes}});
                 });
             }
@@ -295,8 +338,8 @@ internal static partial class Room {
         var batch=reviews.Where(k=>path==null||path==k.Key).ToDictionary(k=>k.Key,k=>k.Value);
         if(batch.Count!=0)Install(batch);
     }
-    static void Install(Dictionary<string,byte[]> files){
-        int g=generation;
+    static void Install(Dictionary<string,byte[]> files,bool automatic=false){
+        int g=generation,approval=trustRevision;
         var expected=files.Keys.ToDictionary(p=>p,p=>fileRevisions.TryGetValue(p,out var revision)?revision:null);
         installing++;
         string backup="Library/KyCollabBackups/"+Guid.NewGuid().ToString("N")+"/";
@@ -314,7 +357,7 @@ internal static partial class Room {
                 }
             }
             work.Enqueue(()=>{
-                if(g!=generation)return;
+                if(g!=generation||automatic&&(!AutoImport||approval!=trustRevision))return;
                 var imports=new List<string>();
                 AssetDatabase.StartAssetEditing();
                 try{
@@ -322,7 +365,7 @@ internal static partial class Room {
                         string path=item.Key;
                         if(!AllowedFile(path)||requested.ContainsKey(path)||!StillCurrent(path,item.Value)||fileRevisions[path]!=expected[path])continue;
                         if(RequiresReview(path)&&(!reviews.TryGetValue(path,out var current)||current!=item.Value))continue;
-                        if(path.EndsWith(".unity",StringComparison.OrdinalIgnoreCase)&&SceneManager.GetSceneByPath(path).isLoaded){
+                        if(OpenSceneFile(path)){
                             warning="Close the scene before importing a saved copy • "+path;continue;
                         }
                         if(File.Exists(path+".meta")&&GuidOf(File.ReadAllBytes(path+".meta"))!=GuidOf(File.ReadAllBytes(backup+path+".meta.incoming"))){
@@ -371,10 +414,15 @@ internal sealed partial class Panel {
     }
     partial void Extra(){
         AssetSwitch();
-        if(Room.assets)EditorGUILayout.HelpBox("Saved files can replace local assets. Adding a script can share related scripts in small folders. Review code and scenes before import.",MessageType.Warning);
+        if(Room.assets)EditorGUILayout.HelpBox("Saved files can replace local assets. Adding a script can share related scripts in small folders. Choose automatic or manual code and scene imports in Users after connecting.",MessageType.Warning);
     }
     void Reviews(){
         Gap();Rule();AssetSwitch();
+        if(Room.assets){
+            bool automatic=EditorGUILayout.ToggleLeft("Auto-import code and scenes in this room",Room.AutoImport);
+            if(automatic!=Room.AutoImport)Room.AutoImport=automatic;
+            Hint(automatic?"All room members can send code that runs on this PC. Open scenes stay live.":"Only enable auto-import if you trust everyone in the room. Unity can run their code.");
+        }
         if(Room.missing.Count!=0){
             var list=Room.missing.Values.Distinct().ToArray();
             EditorGUILayout.HelpBox("Waiting for "+list.Length+" component types\n"+string.Join("\n",list.Take(5))+
@@ -391,8 +439,10 @@ internal sealed partial class Panel {
         if(Room.Queued>0)Hint(Room.Queued+" files queued");
         if(Room.lastFile!="")Hint(Room.lastFile);
         if(Room.PendingRefs>0)Hint(Room.PendingRefs+" references or scene settings waiting");
+        if(Room.AutoImport&&Room.AutoPending>0){Hint("Waiting to import "+Room.AutoPending+" file(s) together");return;}
+        if(Room.AutoImport&&Room.Installing)return;
         if(Room.reviews.Count==0)return;
-        Gap();GUILayout.Label("Review incoming files  ·  "+Room.reviews.Count,Label(13,true));
+        Gap();GUILayout.Label((Room.AutoImport?"Needs attention":"Review incoming files")+"  ·  "+Room.reviews.Count,Label(13,true));
         var paths=Room.reviews.Keys.OrderBy(p=>p).ToArray();
         int index=Math.Max(0,Array.IndexOf(paths,reviewPath));
         reviewPath=paths[EditorGUILayout.Popup(index,paths)];

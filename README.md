@@ -4,7 +4,15 @@ Install Git, then open **Window → Package Manager → + → Add package from g
 
     https://github.com/kyxissilly-dev/KyCollab.git
 
-## Play Mode in 0.6.0
+## Automatic imports and scene switching in 0.6.1
+
+Update both editors. After connecting, open **Tools → KyCollab → Users**. Enable **Sync assets with trusted collaborators**, then **Auto-import code and scenes in this room** on each computer that should receive files automatically. Everyone in the room can send scripts that Unity may run on your computer. Use this only with people you trust.
+
+The switch covers pending and new C# scripts, assembly definitions, assembly references and saved scene files. Related arrivals are grouped for compilation. Your choice survives reconnects, script reloads and Play Mode. Leaving the room or disabling asset sync clears it. Manual review remains available with the switch off. Initial project downloads and copy replacement keep their separate prompts.
+
+Opening or closing a map affects only your Hierarchy. Open the same saved scene to collaborate. Previously received changes for a closed scene wait until you open it. Deliberately opened additive scenes can still be edited together. Cross-scene reparenting and automatic scene moves are excluded. Existing open scenes are never replaced by file imports. A mismatched scene GUID pauses sync for that path. This update leaves existing additive layouts untouched.
+
+## Play Mode
 
 Install the same revision on both editors. Press Play normally. KyCollab first checks the scene and waits for the relay to acknowledge outstanding edits. If a transfer is still busy after 15 seconds, finish syncing and press Play again. An editor still joining the room must finish joining first.
 
@@ -26,7 +34,7 @@ Install KyCollab in a blank project using the same Unity version. In **Tools →
 
 Enable **Sync assets with trusted collaborators** in **Tools → KyCollab → Users** on both computers. If an Inspector component or a custom menu is missing, choose **Check shared scripts** on the computer missing files. This checks the room copy again, including previously skipped code. Unchanged local files are ignored.
 
-If files are missing from the room, select the object in the Hierarchy on the computer with the working component. In **Users** choose **Send selected scripts**, check the file list and confirm. The recipient reviews and imports the related scripts together under the session code. Both this button and **Assets → KyCollab → Send selected files and dependencies** can resend identical files. Wait for compilation and reconnection. Check the first red Console error if a menu is still missing. Removing the component is unnecessary.
+If files are missing from the room, select the object in the Hierarchy on the computer with the working component. In **Users** choose **Send selected scripts**, check the file list and confirm. With auto-import off, the recipient reviews and imports the related scripts together under the session code. Both this button and **Assets → KyCollab → Send selected files and dependencies** can resend identical files. Wait for compilation and reconnection. Check the first red Console error if a menu is still missing. Removing the component is unnecessary.
 
 ## What syncs
 
@@ -38,7 +46,7 @@ Update **both editors** before starting a new room. In **Tools → KyCollab → 
 | Add or remove components, UI, TMP, cameras, lights, renderers, colliders, custom scripts, event bindings | Live through Unity serialized fields |
 | Numbers, vectors, colors, arrays, nested lists, object references, curves, gradients, exposed references and ordinary serializable managed types | Per-field changes. Array sizes and managed types apply before children. Both editors need compatible types. |
 | Built-in shapes and ProBuilder | Primitive recreation and editable ProBuilder geometry. Use the same ProBuilder version on both sides. Limit 8 MiB per geometry edit. |
-| Prefabs, imported models and additive scenes | Wait for missing sources and parents. Import files to resume pending changes. New saved scene files require approval. Open scenes are never replaced by a file import. |
+| Prefabs, imported models and additive scenes | Wait for missing sources and parents. Import files to resume pending changes. New saved scenes follow your room import setting. Open scenes are never replaced by a file import. |
 | Active scene environment | Fog, ambient colors and intensity, skybox, sun, reflection settings, and lighting settings and data asset assignments. Select the same active scene to apply waiting settings. |
 | Materials, terrain data, ScriptableObjects, textures, meshes, models, shaders, VFX graphs, fonts, UI Toolkit files, input actions, audio, video, animation clips, controllers, timelines, mixers and data files | On save or import with metadata. **Auto-save edited data assets** optionally saves dirty materials, clips, controllers and supported data assets after one idle second. |
 | Light baking | At bake completion, queue saved lighting data and dependencies, including lightmaps and shadow masks. This does not distribute the bake. Matching results depend on asset size, scene IDs, pipeline and import settings. |
@@ -46,7 +54,7 @@ Update **both editors** before starting a new room. In **Tools → KyCollab → 
 
 ### New scripts and missing components
 
-Adding a custom component offers its source under Assets and local assembly definition. Small source folders with up to 24 scripts include sibling helpers and inspectors, including scripts in subfolders. Review what is in those folders before enabling sync. C#, assembly definitions, assembly references and scene files require explicit review. Open **Users → Review incoming files** and inspect each file. Use **Review and import all** for related files that need to compile together. Unity recompiles, KyCollab reconnects and the room replays component fields.
+Adding a custom component offers its source under Assets and local assembly definition. Small source folders with up to 24 scripts include sibling helpers and inspectors, including scripts in subfolders. Review what is in those folders before enabling sync. With auto-import off, C#, assembly definitions, assembly references and scene files require explicit review. Open **Users → Review incoming files** and inspect each file. Use **Review and import all** for related files that need to compile together. Unity recompiles, KyCollab reconnects and the room replays component fields.
 
 If a dependency is outside the folder, select the source folder or asset in the Project window and use **Assets → KyCollab → Send selected files and dependencies**. Unity cannot infer every C# dependency. Fix any red Console errors, install missing packages in both editors and use **Retry missing components** if needed. No manual copying of DLLs is required for ordinary custom scripts.
 
@@ -60,4 +68,4 @@ Editor-only plugin. Nonserialized state, runtime-only changes, generated meshes 
 
 ### Tested in Unity 2022.3.62f3
 
-Play tests cover both host and guest, default reloads, disabled domain reload, disabled scene and domain reload together, same-frame edits before Play, and peer edits while playing. Two local editors with separate projects verified late join, nested list and managed-type edits, gradients, references, fog, ambient intensity, undo and redo, reconnect, PNG and JSON imports, a previously absent prefab and additive scene, and deletion. Another pair started without a component script or its helper on the guest. Automatic discovery, batch approval, a real domain reload, field recovery and a SHA-256 checked 9 MiB asset passed. Full VR builds and matching baked lighting across machines were not tested.
+Play tests cover both host and guest, default reloads, disabled domain reload, disabled scene and domain reload together, same-frame edits before Play, and peer edits while playing. Earlier two-editor tests with separate projects verified late join, nested list and managed-type edits, gradients, references, fog, ambient intensity, undo and redo, reconnect, PNG and JSON imports, a previously absent prefab and additive scene, and deletion. Another pair started without a component script or its helper on the guest. Automatic discovery, batch approval, a real domain reload, field recovery and a SHA-256 checked 9 MiB asset passed. The 0.6.1 tests used an isolated editor to compile incoming code twice, verify cancellation and room scoping, and check scene filtering with simulated records. The updated scene behavior has not been exercised across two physical machines.

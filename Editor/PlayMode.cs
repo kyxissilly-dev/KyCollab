@@ -10,7 +10,7 @@ internal static partial class Room {
     static double playDeadline;
     internal static bool InPlay=>suspended||EditorApplication.isPlayingOrWillChangePlaymode||EditorApplication.isPlaying;
     static bool HasWrites=>pending.Count!=0||unacked.Count!=0||waiting!=null||
-        dirty.Count!=0||scan!=null||structure||Queued!=0||slicing.Count!=0||assembling.Count!=0||installing!=0;
+        dirty.Count!=0||scan!=null||structure||AutoPending!=0||Queued!=0||slicing.Count!=0||assembling.Count!=0||installing!=0;
     static void SetupPlay(){
         suspended=Get("paused")=="1";
         EditorApplication.playModeStateChanged+=PlayChanged;

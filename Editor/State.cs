@@ -118,6 +118,7 @@ internal static partial class Room {
             if(InPlay)return;
             structure=true;
             if(!Active||!s.isLoaded||EditorSceneManager.IsPreviewScene(s))return;
+            SceneLayoutChanged();
             bool saved=Identity.live;
             try{
                 Identity.live=false;
@@ -125,8 +126,10 @@ internal static partial class Room {
                     Identity.Id(t.gameObject);foreach(var c in t.GetComponents<Component>())if(c)Identity.Id(c);
                 }
             }finally{Identity.live=saved;}
+            ReplayScene(s.path);
         };
-        EditorSceneManager.sceneClosed+=s=>{if(Active&&!InPlay)structure=true;};
+        EditorSceneManager.sceneClosed+=s=>{if(Active&&!InPlay)SceneLayoutChanged();};
+        EditorSceneManager.sceneSaved+=s=>{if(Active&&!InPlay){RefreshOpenScenes();structure=true;}};
     }
     static void Changes(ref ObjectChangeEventStream stream){
         if(!Active||InPlay||applying)return;
@@ -142,6 +145,7 @@ internal static partial class Room {
         }
     }
     static partial void ResetSync(){
+        ResetSceneIndex();
         seeding?.Dispose();scan?.Dispose();applicator?.Dispose();
         seeding=scan=applicator=null;applyingCount=0;initial=completing=structure=rescan=fullScan=false;
         scanComponents.Clear();unacked.Clear();sent.Clear();deferred.Clear();ClearHierarchy();Identity.live=false;values.Clear();pending.Clear();revisions.Clear();incoming.Clear();visible.Clear();dirty.Clear();dirtyQueue.Clear();ClearMore();
@@ -153,6 +157,7 @@ internal static partial class Room {
     }
     static void Put(string key,byte[] value){
         if(values.TryGetValue(key,out var prev)&&EqualBytes(prev,value))return;
+        IndexSceneRecord(key,value);
         values[key]=pending[key]=value;
     }
     static readonly Dictionary<string,int> unacked=new Dictionary<string,int>();
@@ -206,7 +211,11 @@ internal static partial class Room {
                 if(!historyAck)continue;
             }
             if(ready&&(pending.ContainsKey(key)||unacked.ContainsKey(key)))continue;
-            if(!ready||who!=name||historyAck||incoming.ContainsKey(key)){values[key]=incoming[key]=b;}
+            if(!ready||who!=name||historyAck||incoming.ContainsKey(key)){
+                IndexSceneRecord(key,b);
+                values[key]=b;
+                if(key[0]!='s')incoming[key]=b;
+            }
         }
     }
     static partial void Restore(){Identity.live=true;structure=true;}
@@ -241,7 +250,7 @@ internal static partial class Room {
         More();ExtendedTick();AssetTick();Flush();
     }
     static bool Eligible(GameObject go)=>go&&go.scene.IsValid()&&go.scene.isLoaded&&!string.IsNullOrEmpty(go.scene.path)&&
-        !EditorSceneManager.IsPreviewScene(go.scene)&&(go.hideFlags&HideFlags.DontSaveInEditor)==0;
+        !EditorSceneManager.IsPreviewScene(go.scene)&&LocalScene(go.scene.path)&&(go.hideFlags&HideFlags.DontSaveInEditor)==0;
     // A scan may span frames. Only a stable pass can infer removals.
     static void Scan(){
         if(scan==null){
@@ -257,11 +266,13 @@ internal static partial class Room {
     }
     static IEnumerator<bool> Walk(){
         structure=false;
+        RefreshOpenScenes();
         var seen=new HashSet<string>();
         for(int i=0;i<SceneManager.sceneCount;i++){
             var s=SceneManager.GetSceneAt(i);
             if(!s.isLoaded||string.IsNullOrEmpty(s.path)||EditorSceneManager.IsPreviewScene(s))continue;
-            var sk="s/"+AssetDatabase.AssetPathToGUID(s.path);
+            if(!LocalScene(s.path))continue;
+            var sk="s/"+openScenes[s.path];
             if(!values.ContainsKey(sk)&&ready&&!initial&&assets)upload.Add(s.path);
             seen.Add(sk);Put(sk,Wire.Pack(w=>w.Str(s.path)));
             foreach(var root in s.GetRootGameObjects())foreach(var t in root?root.GetComponentsInChildren<Transform>(true):Array.Empty<Transform>()){
@@ -284,8 +295,8 @@ internal static partial class Room {
             visible.UnionWith(seen);
             yield break;
         }
-        bool closed=visible.Any(k=>k.StartsWith("s/",StringComparison.Ordinal)&&!seen.Contains(k));
-        foreach(var k in visible)if(!seen.Contains(k)&&(!closed||k.StartsWith("s/",StringComparison.Ordinal)))Put(k,empty);
+        // Only publish a deletion when its owning scene is still loaded here.
+        foreach(var k in visible)if(RemovedFromLoadedScene(k,seen))Put(k,empty);
         visible.Clear();visible.UnionWith(seen);
     }
     static void Header(GameObject go){
@@ -353,31 +364,17 @@ internal static partial class Room {
         foreach(var kv in OrderedBatch()){
             yield return true;
             if(kv.Key==null||incoming.ContainsKey(kv.Key)||!values.TryGetValue(kv.Key,out var current)||current!=kv.Value)continue;
-            if(kv.Key[0]=='s'){
-                string path=AssetDatabase.GUIDToAssetPath(kv.Key.Substring(2));
-                if(!path.StartsWith("Assets/",StringComparison.Ordinal)||!path.EndsWith(".unity",StringComparison.OrdinalIgnoreCase)){
-                    if(kv.Value.Length>0)WaitHierarchy(kv.Key,kv.Value);else HierarchyReady(kv.Key);
-                    continue;
-                }
-                var s=SceneManager.GetSceneByPath(path);
-                if(kv.Value.Length>0&&!s.isLoaded){
-                    if(!File.Exists(path)){WaitHierarchy(kv.Key,kv.Value);continue;}
-                    EditorSceneManager.OpenScene(path,OpenSceneMode.Additive);
-                }
-                if(kv.Value.Length==0&&s.isLoaded&&SceneManager.sceneCount>1){
-                    if(!s.isDirty)EditorSceneManager.CloseScene(s,true);else warning="Save locally before closing "+path;
-                }
-                HierarchyReady(kv.Key);continue;
-            }
+            if(!InLocalScene(kv.Key))continue;
             if(kv.Key[0]=='g'&&kv.Value.Length!=0){
                 var id=kv.Key.Substring(2);
                 using(var r=Wire.Read(kv.Value)){
                     var s=SceneManager.GetSceneByPath(r.Str());bool rect=r.ReadBoolean();string tid=r.Str(),asset=r.Str(),parent=r.Str();int index=r.ReadInt32();
-                    if(!s.isLoaded){WaitHierarchy(kv.Key,kv.Value);continue;}
+                    if(!s.isLoaded||!LocalScene(s.path))continue;
                     var go=Identity.Find(id) as GameObject;
                     bool created=false,delayed=retryingCreation.Remove(kv.Key);
                     if(!go){
                         var par=Identity.Find(parent) as GameObject;
+                        if(par&&par.scene!=s)continue;
                         if(parent.Length>0&&!par){WaitHierarchy(kv.Key,kv.Value);continue;}
                         if(par&&PrefabUtility.IsPartOfPrefabInstance(par)&&index>=0&&index<par.transform.childCount){
                             var child=par.transform.GetChild(index).gameObject;
@@ -403,11 +400,11 @@ internal static partial class Room {
                 var go=Identity.Find(kv.Key.Substring(2)) as GameObject;if(!go||!Eligible(go)){WaitHierarchy(kv.Key,kv.Value);continue;}
                 using(var r=Wire.Read(kv.Value)){
                     var scene=SceneManager.GetSceneByPath(r.Str());string parentId=r.Str();var parent=Identity.Find(parentId) as GameObject;int order=r.ReadInt32();
-                    if(!scene.isLoaded||(parentId.Length>0&&!parent)){WaitHierarchy(kv.Key,kv.Value);continue;}
+                    if(!scene.isLoaded||!LocalScene(scene.path)||scene!=go.scene||parent&&parent.scene!=scene)continue;
+                    if(parentId.Length>0&&!parent){WaitHierarchy(kv.Key,kv.Value);continue;}
                     Transform t=go.transform;
                     if(parent&&parent.transform.IsChildOf(t))continue;
                     if(t.parent!=(parent?parent.transform:null))t.SetParent(parent?parent.transform:null,false);
-                    if(!parent&&scene.isLoaded&&go.scene!=scene)SceneManager.MoveGameObjectToScene(go,scene);
                     if(t.GetSiblingIndex()!=order)t.SetSiblingIndex(order);
                     HierarchyReady(kv.Key);
                 }

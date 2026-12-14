@@ -40,6 +40,7 @@ internal static partial class Room {
     static partial void Sync();
     static partial void Restore();
     internal static void Leave(string reason="Offline"){
+        AutoImport=false;
         playRequested=playArmed=suspended=returning=false;Set("paused","");
         Set("uploads","");events.Clear();shared=false;ProjectSync.Cancel();ProjectSync.Clear();ProjectSync.publish=ProjectSync.owner=false;
         link?.Close();link=null;ready=false;retry=0;peers.Clear();ResetSync();
@@ -50,7 +51,7 @@ internal static partial class Room {
         string guid=mode==2?Get("project"):AssetDatabase.AssetPathToGUID(SceneManager.GetActiveScene().path);
         if(string.IsNullOrEmpty(guid)){status="Save the active scene first.";return;}
         if(mode!=2)Set("project",guid);
-        if(mode!=2)failures=0;
+        if(mode!=2){AutoImport=false;failures=0;}
         link?.Close();lastPresence=null;ping=0;overlap="";
         retry=0;ready=false;ResetSync();peers.Clear();status="Connecting…";warning="";
         link=new Link(Wire.Pack(w=>{w.Write((byte)1);w.Write(mode);w.Str(user);w.Str(password);w.Str(room.Trim().ToUpperInvariant());w.Str(roomPass);w.Str(guid);}));

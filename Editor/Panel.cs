@@ -46,7 +46,7 @@ internal sealed partial class Panel:EditorWindow {
         var badge=GUILayoutUtility.GetRect(15,18,GUILayout.Width(15));
         EditorGUI.DrawRect(new Rect(badge.x,badge.y+4,6,14),mint);
         EditorGUI.DrawRect(new Rect(badge.x+8,badge.y,6,14),mint);
-        GUILayout.Label("KyCollab  0.5.1",Label(15,true));GUILayout.FlexibleSpace();
+        GUILayout.Label("KyCollab  0.6.1",Label(15,true));GUILayout.FlexibleSpace();
         bool online=Account.Signed||Room.ready;
         GUILayout.Label(online?"Signed in · "+(Account.Signed?Account.Name:Room.name):"Signed out",Label(11,true,online&&EditorGUIUtility.isProSkin?mint:muted));
         EditorGUILayout.EndHorizontal();
@@ -103,6 +103,7 @@ internal sealed partial class Panel:EditorWindow {
         GUILayout.Label(Room.code,Label(20,true));
         if(GUILayout.Button("Copy code",GUILayout.Width(94),GUILayout.Height(25)))EditorGUIUtility.systemCopyBuffer=Room.code;
         EditorGUILayout.EndHorizontal();
+        Hint("Scene switching is local. Open the same scene to edit together.");
         Reviews();
         if(ProjectSync.owner){
             Gap();
